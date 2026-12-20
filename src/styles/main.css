@@ -1,0 +1,105 @@
+/* Базовые стили и защита от горизонтальной прокрутки */
+html, body {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow-x: hidden;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Убираем белую/рыжую рамку фокуса у главного холста и SVG в обеих темах */
+#canvasPane, #canvasPane:focus, #canvasPane:focus-visible,
+#canvasContainer, #canvasContainer:focus, #canvasContainer:focus-visible,
+#planSvg, #planSvg:focus, #planSvg:focus-visible,
+#planSvg * {
+  outline: none !important;
+  box-shadow: none;
+}
+#canvasPane {
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: none;
+}
+
+/* Стили полосы прокрутки для светлой и тёмной тем */
+::-webkit-scrollbar { width: 7px; height: 7px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.45); border-radius: 9999px; }
+::-webkit-scrollbar-thumb:hover { background: rgba(100, 116, 139, 0.65); }
+html.dark ::-webkit-scrollbar-thumb { background: rgba(71, 85, 105, 0.7); }
+html.dark ::-webkit-scrollbar-thumb:hover { background: rgba(100, 116, 139, 0.9); }
+
+/* Интерактивные элементы чертежа */
+.vertex-group { cursor: grab; }
+.vertex-group:active { cursor: grabbing; }
+.mode-draw .vertex-group, .mode-connect .vertex-group { cursor: crosshair; }
+.mode-points #planSvg, .mode-draw #planSvg { cursor: crosshair; }
+.mode-trim #planSvg { cursor: pointer; }
+.mode-pan #planSvg { cursor: grab; }
+.mode-pan #planSvg:active { cursor: grabbing; }
+
+/* Интерактивные бейджи углов (закрепление) */
+.angle-badge-group { cursor: pointer; }
+.angle-badge-group:hover .angle-badge-pill { stroke: #d97706; stroke-width: 1.7; }
+html.dark .angle-badge-group:hover .angle-badge-pill { stroke: #fbbf24; }
+
+/* Бейджи длин стен */
+.wall-badge-group { cursor: pointer; }
+.wall-badge-group:hover .wall-badge-rect { stroke: #38bdf8; stroke-width: 1.8; }
+.wall-badge-locked .wall-badge-rect { stroke: #d97706; stroke-width: 1.6; }
+html.dark .wall-badge-locked .wall-badge-rect { stroke: #fbbf24; }
+.wall-badge-fict .wall-badge-rect { stroke: #9333ea; stroke-width: 1.7; }
+html.dark .wall-badge-fict .wall-badge-rect { stroke: #c084fc; }
+
+/* Интерактивные размерные линии внутренних оснований / диагоналей / отрезков стен */
+.internal-base-group { cursor: pointer; }
+.internal-base-group:hover .internal-base-pill { stroke-width: 2.2; filter: brightness(1.06); }
+
+/* Виртуальные маркеры T₁, T₂ и кликабельные чипы замеров */
+.virt-point-group { pointer-events: none; }
+.req-seg-chip { transition: filter 0.15s ease, transform 0.1s ease; }
+.req-seg-chip:hover { filter: brightness(1.08); }
+html.dark .req-seg-chip:hover { filter: brightness(1.16); }
+
+/* Анимация пульсации активной / соединяемой точки */
+@keyframes pulseRing {
+  0% { transform: scale(1); opacity: 0.9; }
+  70% { transform: scale(1.75); opacity: 0; }
+  100% { transform: scale(1.75); opacity: 0; }
+}
+.pulse-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: pulseRing 1.5s ease-out infinite;
+  pointer-events: none;
+}
+
+/* Тёмная тема для нативных выпадающих списков */
+html.dark select option {
+  background-color: #0f172a;
+  color: #f1f5f9;
+}
+
+/* Плавный переход участков при наведении */
+.section-poly {
+  transition: fill-opacity 0.16s ease, stroke-opacity 0.16s ease;
+}
+
+/* Индикатор копирования формулы */
+.formula-copy-btn {
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+.formula-copy-btn:active {
+  transform: scale(0.99);
+}
+
+/* Гало-обводка текста на SVG для идеальной читаемости */
+.svg-text-halo {
+  paint-order: stroke;
+  stroke: rgba(255, 255, 255, 0.92);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+html.dark .svg-text-halo {
+  stroke: rgba(11, 17, 32, 0.92);
+}

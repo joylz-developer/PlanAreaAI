@@ -1,0 +1,1336 @@
+import { fmtAngle } from '../utils/format.js';
+import { getEffectiveEdgeLength, getEffectiveSegmentLength, isEdgeFictActive } from '../utils/locks.js';
+import { edgePairKey, safeEvalMath, sanitizeCopyExpr, toSubscript, vertexLabel } from '../utils/math.js';
+
+// ==================== ГЕОМЕТРИЧЕСКОЕ ЯДРО ====================
+export const GEO = {
+  dist(a, b) {
+    return Math.hypot(b.x - a.x, b.y - a.y);
+  },
+  cross(o, a, b) {
+    return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  },
+  signedArea(pts) {
+    let s = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const j = (i + 1) % pts.length;
+      s += pts[i].x * pts[j].y - pts[j].x * pts[i].y;
+    }
+    return 0.5 * s;
+  },
+  centroid(pts) {
+    if (!pts.length) return { x: 0, y: 0 };
+    let a = 0, cx = 0, cy = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const j = (i + 1) % pts.length;
+      const cr = pts[i].x * pts[j].y - pts[j].x * pts[i].y;
+      a += cr;
+      cx += (pts[i].x + pts[j].x) * cr;
+      cy += (pts[i].y + pts[j].y) * cr;
+    }
+    if (Math.abs(a) < 1e-9) {
+      return {
+        x: pts.reduce((s, p) => s + p.x, 0) / pts.length,
+        y: pts.reduce((s, p) => s + p.y, 0) / pts.length,
+      };
+    }
+    return { x: cx / (3 * a), y: cy / (3 * a) };
+  },
+  // Гарантированное форматирование чисел без потери нулей у целых (90 → "90", 1.400 → "1.4")
+  fmtSmart(val, dec = 3) {
+    if (!Number.isFinite(val)) return '0';
+    const d = Math.max(0, Math.min(7, dec));
+    let s = Number(val).toFixed(d);
+    if (s.includes('.')) {
+      s = s.replace(/0+$/, '').replace(/\.$/, '');
+    }
+    if (s === '-0' || s === '') s = '0';
+    return s;
+  },
+  fmtDisp(val, dec = 3) {
+    return GEO.fmtSmart(val, dec).replace('.', ',');
+  },
+  projectOntoLine(p, a, b) {
+    const vx = b.x - a.x, vy = b.y - a.y;
+    const len2 = vx * vx + vy * vy;
+    if (len2 < 1e-12) return { x: a.x, y: a.y, t: 0, dist: Math.hypot(p.x - a.x, p.y - a.y) };
+    const t = ((p.x - a.x) * vx + (p.y - a.y) * vy) / len2;
+    const x = a.x + t * vx, y = a.y + t * vy;
+    return { x, y, t, dist: Math.hypot(p.x - x, p.y - y) };
+  },
+  pointToSegDist(p, a, b) {
+    const pr = GEO.projectOntoLine(p, a, b);
+    const t = Math.max(0, Math.min(1, pr.t));
+    const x = a.x + t * (b.x - a.x), y = a.y + t * (b.y - a.y);
+    return { x, y, t, dist: Math.hypot(p.x - x, p.y - y) };
+  },
+  sameLine(a1, a2, b1, b2, tol = 0.008) {
+    const d1 = GEO.projectOntoLine(b1, a1, a2).dist;
+    const d2 = GEO.projectOntoLine(b2, a1, a2).dist;
+    return d1 < tol && d2 < tol;
+  },
+  segmentsIntersect(a, b, c, d, strict = true) {
+    const rx = b.x - a.x, ry = b.y - a.y;
+    const sx = d.x - c.x, sy = d.y - c.y;
+    const denom = rx * sy - ry * sx;
+    if (Math.abs(denom) < 1e-10) return null;
+    const qpx = c.x - a.x, qpy = c.y - a.y;
+    const t = (qpx * sy - qpy * sx) / denom;
+    const u = (qpx * ry - qpy * rx) / denom;
+    const eps = strict ? 1e-5 : -1e-6;
+    const max = strict ? 1 - 1e-5 : 1 + 1e-6;
+    if (t > eps && t < max && u > eps && u < max) {
+      return { x: a.x + t * rx, y: a.y + t * ry, t, u };
+    }
+    return null;
+  },
+  lineIntersect2D(p1, d1, p2, d2) {
+    const denom = d1.x * d2.y - d1.y * d2.x;
+    if (Math.abs(denom) < 1e-10) return null;
+    const t = ((p2.x - p1.x) * d2.y - (p2.y - p1.y) * d2.x) / denom;
+    return { x: p1.x + t * d1.x, y: p1.y + t * d1.y, t };
+  },
+  circleCircleIntersect(c1, r1, c2, r2) {
+    const dx = c2.x - c1.x, dy = c2.y - c1.y;
+    const d = Math.hypot(dx, dy);
+    if (d < 1e-8 || d > r1 + r2 + 1e-6 || d < Math.abs(r1 - r2) - 1e-6) return [];
+    const a = (r1 * r1 - r2 * r2 + d * d) / (2 * d);
+    const h2 = Math.max(0, r1 * r1 - a * a);
+    const h = Math.sqrt(h2);
+    const xm = c1.x + (a * dx) / d, ym = c1.y + (a * dy) / d;
+    if (h < 1e-7) return [{ x: xm, y: ym }];
+    const rx = (-dy * h) / d, ry = (dx * h) / d;
+    return [{ x: xm + rx, y: ym + ry }, { x: xm - rx, y: ym - ry }];
+  },
+  findEdgeSelfIntersections(points, edges) {
+    const hits = [];
+    for (let i = 0; i < edges.length; i++) {
+      const [u1, v1] = edges[i];
+      for (let j = i + 1; j < edges.length; j++) {
+        const [u2, v2] = edges[j];
+        if (u1 === u2 || u1 === v2 || v1 === u2 || v1 === v2) continue;
+        const p = GEO.segmentsIntersect(points[u1], points[v1], points[u2], points[v2], true);
+        if (p) hits.push({ e1: i, e2: j, x: p.x, y: p.y });
+      }
+    }
+    return hits;
+  },
+  pointInPolygon(pt, poly) {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const xi = poly[i].x, yi = poly[i].y, xj = poly[j].x, yj = poly[j].y;
+      const intersect = ((yi > pt.y) !== (yj > pt.y)) &&
+        (pt.x < ((xj - xi) * (pt.y - yi)) / (yj - yi + 1e-18) + xi);
+      if (intersect) inside = !inside;
+    }
+    return inside;
+  },
+  pointOnPolyBoundary(pt, poly, tol = 1e-4) {
+    for (let i = 0; i < poly.length; i++) {
+      const j = (i + 1) % poly.length;
+      if (GEO.pointToSegDist(pt, poly[i], poly[j]).dist < tol) return true;
+    }
+    return false;
+  },
+  // Возвращает гарантированно внутреннюю точку многоугольника (для проверки вложенности вырезов)
+  interiorPoint(pts) {
+    const c = GEO.centroid(pts);
+    if (GEO.pointInPolygon(c, pts) && !GEO.pointOnPolyBoundary(c, pts, 1e-5)) return c;
+    const n = pts.length;
+    for (let i = 0; i < n; i++) {
+      const p0 = pts[(i - 1 + n) % n], p1 = pts[i], p2 = pts[(i + 1) % n];
+      if (GEO.cross(p0, p1, p2) > 1e-8) {
+        const m = { x: (p0.x + p1.x + p2.x) / 3, y: (p0.y + p1.y + p2.y) / 3 };
+        if (GEO.pointInPolygon(m, pts) && !GEO.pointOnPolyBoundary(m, pts, 1e-5)) return m;
+      }
+    }
+    return c;
+  },
+  // Внутренние углы для CCW-ориентированного многоугольника (0..360°)
+  interiorAngles(pts) {
+    const n = pts.length;
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      const prev = pts[(i - 1 + n) % n];
+      const curr = pts[i];
+      const next = pts[(i + 1) % n];
+      const aPrev = Math.atan2(prev.y - curr.y, prev.x - curr.x);
+      const aNext = Math.atan2(next.y - curr.y, next.x - curr.x);
+      let deg = ((aPrev - aNext) * 180) / Math.PI;
+      while (deg < 0) deg += 360;
+      while (deg >= 360) deg -= 360;
+      out.push(deg);
+    }
+    return out;
+  },
+  // Поиск ВСЕХ замкнутых контуров (отдельных, смежных и вложенных вырезов, включая касания в 1 точке)
+  findClosedLoops(points, edges) {
+    if (points.length < 3 || edges.length < 3) return [];
+    const adj = new Map();
+    const addAdj = (u, v) => {
+      if (!adj.has(u)) adj.set(u, []);
+      if (!adj.get(u).includes(v)) adj.get(u).push(v);
+    };
+    const edgeKeys = new Set();
+    edges.forEach(([u, v]) => {
+      if (u === v || !points[u] || !points[v]) return;
+      const k = edgePairKey(u, v);
+      if (edgeKeys.has(k)) return;
+      edgeKeys.add(k);
+      addAdj(u, v);
+      addAdj(v, u);
+    });
+
+    // Сортируем исходящие полурёбра по углу CCW
+    adj.forEach((nbrs, u) => {
+      nbrs.sort((a, b) =>
+        Math.atan2(points[a].y - points[u].y, points[a].x - points[u].x) -
+        Math.atan2(points[b].y - points[u].y, points[b].x - points[u].x)
+      );
+    });
+
+    const visited = new Set();
+    const rawCycles = [];
+    adj.forEach((nbrs, u0) => {
+      nbrs.forEach(v0 => {
+        const startKey = `${u0}>${v0}`;
+        if (visited.has(startKey)) return;
+        const cycle = [];
+        let u = u0, v = v0;
+        let guard = 0;
+        while (!visited.has(`${u}>${v}`) && guard++ < 500) {
+          visited.add(`${u}>${v}`);
+          cycle.push(u);
+          const out = adj.get(v);
+          if (!out || out.length === 0) break;
+          const idx = out.indexOf(u);
+          if (idx < 0) break;
+          const nextV = out[(idx - 1 + out.length) % out.length];
+          u = v;
+          v = nextV;
+        }
+        if (u === u0 && v === v0 && cycle.length >= 3) {
+          rawCycles.push(cycle);
+        }
+      });
+    });
+
+    // Рекурсивная очистка висячих мостов и разделение касаний в одной вершине (pinch vertices)
+    const decomposeCycle = (cyc) => {
+      // Убираем парные возвраты u-v-u
+      const cleaned = cyc.slice();
+      let changed = true;
+      while (changed && cleaned.length >= 3) {
+        changed = false;
+        for (let i = 0; i < cleaned.length; i++) {
+          const prev = cleaned[(i - 1 + cleaned.length) % cleaned.length];
+          const next = cleaned[(i + 1) % cleaned.length];
+          if (prev === next) {
+            if (i === cleaned.length - 1) {
+              cleaned.splice(i, 1);
+              cleaned.splice(0, 1);
+            } else {
+              cleaned.splice(i, 2);
+            }
+            changed = true;
+            break;
+          }
+        }
+      }
+      if (cleaned.length < 3) return [];
+      // Если вершина повторяется — разделяем на простые циклы
+      const seen = new Map();
+      for (let i = 0; i < cleaned.length; i++) {
+        const v = cleaned[i];
+        if (seen.has(v)) {
+          const s = seen.get(v);
+          const sub1 = cleaned.slice(s, i);
+          const sub2 = [...cleaned.slice(0, s), ...cleaned.slice(i)];
+          return [...decomposeCycle(sub1), ...decomposeCycle(sub2)];
+        }
+        seen.set(v, i);
+      }
+      return [cleaned];
+    };
+
+    const simpleMap = new Map();
+    rawCycles.forEach(raw => {
+      decomposeCycle(raw).forEach(indices => {
+        if (indices.length < 3) return;
+        const pts = indices.map(idx => ({ x: points[idx].x, y: points[idx].y, vIdx: idx }));
+        const sa = GEO.signedArea(pts);
+        if (sa <= 1e-6) return; // Отсекаем внешнюю неограниченную грань
+        // Канонический ключ цикла для стабильной идентификации
+        const minIdx = indices.indexOf(Math.min(...indices));
+        const rot = [...indices.slice(minIdx), ...indices.slice(0, minIdx)];
+        const id = rot.join('-');
+        if (!simpleMap.has(id)) {
+          simpleMap.set(id, {
+            id,
+            indices,
+            pts,
+            area: sa,
+            samplePt: GEO.interiorPoint(pts),
+            depth: 0,
+            isHole: false,
+            parentId: null,
+          });
+        }
+      });
+    });
+
+    const loops = Array.from(simpleMap.values()).sort((a, b) => b.area - a.area);
+    // Вычисляем вложенность (глубина и родитель)
+    for (let i = 0; i < loops.length; i++) {
+      const L = loops[i];
+      let parent = null;
+      let depth = 0;
+      for (let j = 0; j < loops.length; j++) {
+        if (i === j) continue;
+        const P = loops[j];
+        if (P.area <= L.area + 1e-6) continue;
+        if (GEO.pointInPolygon(L.samplePt, P.pts)) {
+          depth++;
+          if (!parent || P.area < parent.area) parent = P;
+        }
+      }
+      L.depth = depth;
+      L.parentId = parent ? parent.id : null;
+      L.isHole = (depth % 2) === 1;
+    }
+    return loops;
+  },
+  // Умная триангуляция методом Ear Clipping с приоритетом прямых углов (90°)
+  triangulate(pts) {
+    const work = pts.map(p => ({ ...p }));
+    const tris = [];
+    const angleAt = (a, b, c) => {
+      const v1x = a.x - b.x, v1y = a.y - b.y, v2x = c.x - b.x, v2y = c.y - b.y;
+      const l1 = Math.hypot(v1x, v1y), l2 = Math.hypot(v2x, v2y);
+      if (l1 < 1e-9 || l2 < 1e-9) return 0;
+      return (Math.acos(Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / (l1 * l2)))) * 180) / Math.PI;
+    };
+    const isEar = (i) => {
+      const n = work.length;
+      const a = work[(i - 1 + n) % n], b = work[i], c = work[(i + 1) % n];
+      if (GEO.cross(a, b, c) <= 1e-8) return false;
+      for (let j = 0; j < n; j++) {
+        if (j === (i - 1 + n) % n || j === i || j === (i + 1) % n) continue;
+        const p = work[j];
+        const c1 = GEO.cross(a, b, p), c2 = GEO.cross(b, c, p), c3 = GEO.cross(c, a, p);
+        if (c1 >= -1e-8 && c2 >= -1e-8 && c3 >= -1e-8) return false;
+      }
+      return true;
+    };
+    let guard = 0;
+    while (work.length > 3 && guard++ < 400) {
+      let bestIdx = -1;
+      let bestScore = -1e9;
+      const n = work.length;
+      for (let i = 0; i < n; i++) {
+        if (!isEar(i)) continue;
+        const a = work[(i - 1 + n) % n], b = work[i], c = work[(i + 1) % n];
+        const angB = angleAt(a, b, c);
+        // Приоритет прямому углу (чтобы Δ считался по 0,5·a·b без диагонали!)
+        const isRight = Math.abs(angB - 90) < 0.8 ? 1000 : 0;
+        const area = 0.5 * Math.abs(GEO.cross(a, b, c));
+        const score = isRight + Math.min(angB, 180 - angB) * 0.5 + area * 0.1;
+        if (score > bestScore) { bestScore = score; bestIdx = i; }
+      }
+      if (bestIdx < 0) break;
+      const a = work[(bestIdx - 1 + n) % n], b = work[bestIdx], c = work[(bestIdx + 1) % n];
+      tris.push({ type: 'triangle', name: 'Треугольник', pts: [a, b, c], area: 0.5 * Math.abs(GEO.cross(a, b, c)) });
+      work.splice(bestIdx, 1);
+    }
+    if (work.length === 3) {
+      const area = 0.5 * Math.abs(GEO.cross(work[0], work[1], work[2]));
+      if (area > 1e-6) {
+        tris.push({ type: 'triangle', name: 'Треугольник', pts: [work[0], work[1], work[2]], area });
+      }
+    }
+    return tris;
+  },
+  // Разбиение на горизонтальные полосы (для режима «Авто (Фигуры)»)
+  sliceByY(polyWithIdx) {
+    const ysRaw = polyWithIdx.map(p => p.y).sort((a, b) => a - b);
+    const ys = [];
+    ysRaw.forEach(y => {
+      if (ys.length === 0 || Math.abs(y - ys[ys.length - 1]) > 0.002) ys.push(y);
+    });
+    const out = [];
+    const makeSlicePt = (hit, y) => {
+      for (const p of polyWithIdx) {
+        if (Math.hypot(p.x - hit.x, p.y - y) < 1e-3) {
+          return { x: p.x, y: p.y, vIdx: p.vIdx };
+        }
+      }
+      const u = hit.p.vIdx, v = hit.q.vIdx;
+      let parentEdge = null;
+      if (u >= 0 && v >= 0 && u !== v) {
+        const lo = Math.min(u, v), hi = Math.max(u, v);
+        const tRaw = (lo === u)
+          ? (y - hit.p.y) / (hit.q.y - hit.p.y)
+          : (y - hit.q.y) / (hit.p.y - hit.q.y);
+        let refVIdx = -1;
+        for (const vp of polyWithIdx) {
+          if (vp.vIdx >= 0 && Math.abs(vp.y - y) < 1e-3) { refVIdx = vp.vIdx; break; }
+        }
+        parentEdge = { u: lo, v: hi, t: Math.max(0, Math.min(1, tRaw)), refVIdx };
+      }
+      return { x: hit.x, y, vIdx: -1, parentEdge };
+    };
+
+    for (let k = 0; k < ys.length - 1; k++) {
+      const y0 = ys[k], y1 = ys[k + 1];
+      if (y1 - y0 < 0.004) continue;
+      const yMid = 0.5 * (y0 + y1);
+      const hits = [];
+      for (let i = 0; i < polyWithIdx.length; i++) {
+        const p = polyWithIdx[i], q = polyWithIdx[(i + 1) % polyWithIdx.length];
+        if (Math.abs(p.y - q.y) < 1e-6) continue;
+        if ((p.y <= yMid && q.y >= yMid) || (q.y <= yMid && p.y >= yMid)) {
+          const t = (yMid - p.y) / (q.y - p.y);
+          hits.push({ x: p.x + t * (q.x - p.x), p, q });
+        }
+      }
+      hits.sort((a, b) => a.x - b.x);
+      for (let h = 0; h + 1 < hits.length; h += 2) {
+        const eL = hits[h], eR = hits[h + 1];
+        const intersectAtY = (edgeHit, yy) => ({
+          x: edgeHit.p.x + ((yy - edgeHit.p.y) / (edgeHit.q.y - edgeHit.p.y)) * (edgeHit.q.x - edgeHit.p.x),
+          p: edgeHit.p, q: edgeHit.q,
+        });
+        const bl = makeSlicePt(intersectAtY(eL, y0), y0);
+        const br = makeSlicePt(intersectAtY(eR, y0), y0);
+        const tr = makeSlicePt(intersectAtY(eR, y1), y1);
+        const tl = makeSlicePt(intersectAtY(eL, y1), y1);
+        const botW = Math.abs(br.x - bl.x);
+        const topW = Math.abs(tr.x - tl.x);
+        const hh = y1 - y0;
+        const area = 0.5 * (botW + topW) * hh;
+        if (area < 1e-6) continue;
+        if (botW < 0.005) {
+          out.push({ type: 'triangle', name: 'Треугольник', pts: [bl, tr, tl], area });
+        } else if (topW < 0.005) {
+          out.push({ type: 'triangle', name: 'Треугольник', pts: [bl, br, tr], area });
+        } else if (Math.abs(bl.x - tl.x) < 0.005 && Math.abs(br.x - tr.x) < 0.005) {
+          out.push({ type: 'rect', name: Math.abs(botW - hh) < 0.005 ? 'Квадрат' : 'Прямоугольник', pts: [bl, br, tr, tl], area });
+        } else if (Math.abs((br.x - bl.x) - (tr.x - tl.x)) < 0.005 && Math.abs(bl.x - tl.x) > 0.005) {
+          out.push({ type: 'parallelogram', name: 'Параллелограмм', pts: [bl, br, tr, tl], area });
+        } else {
+          out.push({ type: 'trapezoid', name: 'Трапеция', pts: [bl, br, tr, tl], area });
+        }
+      }
+    }
+    return out;
+  },
+  // Разбиение по формуле Гаусса (вертикальные полосы до базовой линии y₀)
+  gaussStrips(pts) {
+    const y0 = Math.min(...pts.map(p => p.y));
+    const strips = [];
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i], q = pts[(i + 1) % pts.length];
+      const dx = q.x - p.x;
+      if (Math.abs(dx) < 0.003) continue;
+      const h1 = p.y - y0, h2 = q.y - y0;
+      // Для CCW: движение вправо (dx > 0) — вычет нижнего участка, влево (dx < 0) — плюс!
+      const signed = 0.5 * (h1 + h2) * (p.x - q.x);
+      if (Math.abs(signed) < 1e-6) continue;
+      const isRect = Math.abs(h1 - h2) < 0.003;
+      const isTri = (h1 < 0.003 || h2 < 0.003);
+      const signName = signed >= 0 ? '+' : '−';
+      const shapeWord = isRect ? 'Прямоугольник' : (isTri ? 'Треугольник' : 'Трапеция');
+      strips.push({
+        type: 'gauss',
+        gaussKind: isRect ? 'rect' : (isTri ? 'tri' : 'trap'),
+        name: signed >= 0 ? `${shapeWord} (${signName})` : `Вычет: ${shapeWord.toLowerCase()} (${signName})`,
+        pts: [{ x: p.x, y: y0, vIdx: -1 }, { x: q.x, y: y0, vIdx: -1 }, q, p],
+        p, q, y0, h1, h2, dx: Math.abs(dx),
+        area: Math.abs(signed),
+        signedArea: signed,
+      });
+    }
+    // Сортируем: сначала плюсы (по убыванию площади), затем минусы
+    strips.sort((a, b) => {
+      if ((a.signedArea >= 0) !== (b.signedArea >= 0)) return a.signedArea >= 0 ? -1 : 1;
+      return Math.abs(b.signedArea) - Math.abs(a.signedArea);
+    });
+    return strips;
+  },
+  // Подбирает оптимальное разбиение для фигуры
+  decompose(pts, mode) {
+    if (mode === 'triangles') return GEO.triangulate(pts);
+    if (mode === 'trapezoids') return GEO.gaussStrips(pts);
+    // Режим «Авто (Фигуры)»
+    if (pts.length === 3) {
+      return [{ type: 'triangle', name: 'Треугольник', pts: pts.slice(), area: Math.abs(GEO.signedArea(pts)) }];
+    }
+    if (pts.length === 4) {
+      const angs = GEO.interiorAngles(pts);
+      if (angs.every(a => Math.abs(a - 90) < 0.8)) {
+        const w = GEO.dist(pts[0], pts[1]), h = GEO.dist(pts[1], pts[2]);
+        return [{ type: 'rect', name: Math.abs(w - h) < 0.005 ? 'Квадрат' : 'Прямоугольник', pts: pts.slice(), area: w * h }];
+      }
+      // Проверяем трапецию (одна пара противоположных сторон горизонтальна или параллельна)
+      const horiz0 = Math.abs(pts[0].y - pts[1].y) < 0.005 && Math.abs(pts[2].y - pts[3].y) < 0.005;
+      const horiz1 = Math.abs(pts[1].y - pts[2].y) < 0.005 && Math.abs(pts[3].y - pts[0].y) < 0.005;
+      if (horiz0 || horiz1) {
+        const bPts = horiz0 ? pts : [pts[1], pts[2], pts[3], pts[0]];
+        return [{ type: 'trapezoid', name: 'Трапеция', pts: bPts.slice(), area: Math.abs(GEO.signedArea(bPts)) }];
+      }
+      // Иначе умная триангуляция с приоритетом прямого угла!
+      return GEO.triangulate(pts);
+    }
+    const sliced = GEO.sliceByY(pts);
+    if (sliced.length > 0) return sliced;
+    return GEO.triangulate(pts);
+  },
+  // Строит контекст входных стен для сопоставления сегментов
+  buildPolyContext(loopPts) {
+    const n = loopPts.length;
+    const walls = [];
+    for (let i = 0; i < n; i++) {
+      const p0 = loopPts[i], p1 = loopPts[(i + 1) % n];
+      const u = p0.vIdx, v = p1.vIdx;
+      const key = (u >= 0 && v >= 0) ? edgePairKey(u, v) : `e${i}`;
+      const label = (u >= 0 && v >= 0) ? `${vertexLabel(u)}${vertexLabel(v)}` : `с${i + 1}`;
+      walls.push({ u, v, p0, p1, key, label, len: getEffectiveEdgeLength(u, v, GEO.dist(p0, p1)), geomLen: GEO.dist(p0, p1), isFict: isEdgeFictActive(u, v) });
+    }
+    return { walls, loopPts };
+  },
+  matchSegment(pa, pb, polyCtx) {
+    const geomLen = GEO.dist(pa, pb);
+    const effFict = getEffectiveSegmentLength(pa, pb);
+    // 1) Прямое совпадение с входной стеной
+    for (const w of polyCtx.walls) {
+      if (!GEO.sameLine(w.p0, w.p1, pa, pb, 0.008)) continue;
+      const tA = GEO.projectOntoLine(pa, w.p0, w.p1).t;
+      const tB = GEO.projectOntoLine(pb, w.p0, w.p1).t;
+      const lo = Math.min(tA, tB), hi = Math.max(tA, tB);
+      if (Math.abs(lo) < 0.01 && Math.abs(hi - 1) < 0.01) {
+        return { kind: 'wall', len: w.len, geomLen, name: w.label, isFict: w.isFict, wall: w };
+      }
+    }
+    // 2) Совпадение с разностью параллельных стен (например, GD = AB − GH − CD)
+    const isHoriz = Math.abs(pa.y - pb.y) < 0.006;
+    const isVert = Math.abs(pa.x - pb.x) < 0.006;
+    if (isHoriz || isVert) {
+      const sameLineWalls = polyCtx.walls.filter(w => {
+        if (!GEO.sameLine(w.p0, w.p1, pa, pb, 0.008)) return false;
+        const t1 = GEO.projectOntoLine(w.p0, pa, pb).t;
+        const t2 = GEO.projectOntoLine(w.p1, pa, pb).t;
+        return Math.min(t1, t2) <= 0.02 && Math.max(t1, t2) >= -0.02 && !(Math.max(t1, t2) <= 0.01 || Math.min(t1, t2) >= 0.99);
+      });
+      // Поиск противоположной целой стены (например AB = 5, минус GH = 1.2 и CD = 1.2)
+      const minC = isHoriz ? Math.min(pa.x, pb.x) : Math.min(pa.y, pb.y);
+      const maxC = isHoriz ? Math.max(pa.x, pb.x) : Math.max(pa.y, pb.y);
+      const spanWalls = polyCtx.walls.filter(w => {
+        if (isHoriz && Math.abs(w.p0.y - w.p1.y) > 0.008) return false;
+        if (isVert && Math.abs(w.p0.x - w.p1.x) > 0.008) return false;
+        if (GEO.sameLine(w.p0, w.p1, pa, pb, 0.01)) return false;
+        const wMin = isHoriz ? Math.min(w.p0.x, w.p1.x) : Math.min(w.p0.y, w.p1.y);
+        const wMax = isHoriz ? Math.max(w.p0.x, w.p1.x) : Math.max(w.p0.y, w.p1.y);
+        return w.len >= geomLen + 0.005 && wMin <= minC + 0.01 && wMax >= maxC - 0.01;
+      }).sort((a, b) => a.len - b.len);
+
+      for (const big of spanWalls) {
+        const bMin = isHoriz ? Math.min(big.p0.x, big.p1.x) : Math.min(big.p0.y, big.p1.y);
+        const bMax = isHoriz ? Math.max(big.p0.x, big.p1.x) : Math.max(big.p0.y, big.p1.y);
+        const remL = minC - bMin;
+        const remR = bMax - maxC;
+        const findSubWall = (lo, hi) => {
+          if (hi - lo < 0.005) return null;
+          return polyCtx.walls.find(w => {
+            if (!GEO.sameLine(w.p0, w.p1, pa, pb, 0.015)) return false;
+            const wMin = isHoriz ? Math.min(w.p0.x, w.p1.x) : Math.min(w.p0.y, w.p1.y);
+            const wMax = isHoriz ? Math.max(w.p0.x, w.p1.x) : Math.max(w.p0.y, w.p1.y);
+            return Math.abs(wMin - lo) < 0.012 && Math.abs(wMax - hi) < 0.012;
+          });
+        };
+        const leftW = remL > 0.005 ? findSubWall(bMin, minC) : null;
+        const rightW = remR > 0.005 ? findSubWall(maxC, bMax) : null;
+        if ((remL <= 0.005 || leftW) && (remR <= 0.005 || rightW)) {
+          const minus = [leftW, rightW].filter(Boolean);
+          const val = big.len - minus.reduce((s, w) => s + w.len, 0);
+          if (val > 0.002) {
+            const sym = `${big.label} − ${minus.map(w => w.label).join(' − ')}`;
+            return {
+              kind: 'diff',
+              len: val,
+              geomLen,
+              name: (pa.vIdx >= 0 && pb.vIdx >= 0) ? `${vertexLabel(Math.min(pa.vIdx, pb.vIdx))}${vertexLabel(Math.max(pa.vIdx, pb.vIdx))}` : sym,
+              isFict: big.isFict || minus.some(w => w.isFict),
+              derivedParts: { big, minus },
+              formulaSym: sym,
+            };
+          }
+        }
+      }
+      // Проверяем простое совпадение линии с одной стеной через фиктив
+      if (sameLineWalls.length > 0 && effFict.hasFict) {
+        return { kind: 'diag', len: effFict.len, geomLen, name: 'отрезок', isFict: true };
+      }
+    }
+    return { kind: 'diag', len: effFict.hasFict ? effFict.len : geomLen, geomLen, name: 'диаг.', isFict: effFict.hasFict };
+  },
+  // Поиск и связывание ВСЕХ недостающих замеров фигуры (T₁, T₂..., FT₁, DT₁, T₁E, IK, GD)
+  computeLoopRequiredSegments(secs, polyCtx, mbLookup, loopPts) {
+    const segMap = new Map();
+    const virtPoints = [];
+    if (!secs || !polyCtx) return { segMap, virtPoints };
+
+    const findOrCreateVirt = (p) => {
+      if (!p) return null;
+      if (p.vIdx >= 0) {
+        return { label: vertexLabel(p.vIdx), tok: `v${p.vIdx}`, isVirt: false, vIdx: p.vIdx, x: p.x, y: p.y };
+      }
+      for (const vp of virtPoints) {
+        if (Math.hypot(vp.x - p.x, vp.y - p.y) < 1.5e-3) return vp;
+      }
+      const pe = p.parentEdge || null;
+      let parentWall = null;
+      if (pe) {
+        parentWall = polyCtx.walls.find(w => w.u >= 0 && w.v >= 0 && edgePairKey(w.u, w.v) === edgePairKey(pe.u, pe.v)) || null;
+      }
+      if (!parentWall) {
+        for (const w of polyCtx.walls) {
+          const pr = GEO.projectOntoLine(p, w.p0, w.p1);
+          if (pr.dist < 0.008 && pr.t > 0.01 && pr.t < 0.99) { parentWall = w; break; }
+        }
+      }
+      const tok = pe
+        ? (pe.refVIdx >= 0 ? `w${pe.u}-${pe.v}r${pe.refVIdx}` : `w${pe.u}-${pe.v}t${Math.round(pe.t * 1000)}`)
+        : `p${Math.round(p.x * 1000)}_${Math.round(p.y * 1000)}`;
+      const vp = {
+        x: p.x, y: p.y, vIdx: -1, isVirt: true, tok, parentEdge: pe,
+        parentWallKey: parentWall ? parentWall.key : null,
+        parentWallLabel: parentWall ? parentWall.label : null,
+        label: '',
+      };
+      virtPoints.push(vp);
+      return vp;
+    };
+
+    secs.forEach(sec => {
+      if (sec.type === 'gauss') return;
+      (sec.pts || []).forEach(p => { if (p.vIdx < 0) findOrCreateVirt(p); });
+    });
+    virtPoints.sort((a, b) => a.y - b.y || a.x - b.x);
+    virtPoints.forEach((vp, i) => { vp.label = `T${toSubscript(i + 1)}`; });
+
+    const makeSegKey = (mA, mB) => {
+      if (!mA.isVirt && !mB.isVirt) return `pair_${Math.min(mA.vIdx, mB.vIdx)}_${Math.max(mA.vIdx, mB.vIdx)}`;
+      const sorted = [mA.tok, mB.tok].sort();
+      return `seg_${sorted[0]}_${sorted[1]}`;
+    };
+    const makeSegName = (mA, mB) => {
+      const ord = (mA.y < mB.y - 1e-3) || (Math.abs(mA.y - mB.y) <= 1e-3 && mA.x <= mB.x);
+      return ord ? `${mA.label}${mB.label}` : `${mB.label}${mA.label}`;
+    };
+    const findContainingWall = (pA, pB) => {
+      for (const w of polyCtx.walls) {
+        if (!GEO.sameLine(w.p0, w.p1, pA, pB, 0.008)) continue;
+        const tA = GEO.projectOntoLine(pA, w.p0, w.p1).t;
+        const tB = GEO.projectOntoLine(pB, w.p0, w.p1).t;
+        const lo = Math.min(tA, tB), hi = Math.max(tA, tB);
+        if (lo >= -0.008 && hi <= 1.008 && (hi - lo) > 0.005 && (hi - lo) < 0.985) return w;
+      }
+      return null;
+    };
+
+    const registerSeg = (pA, pB, kindHint, secObj) => {
+      const mA = findOrCreateVirt(pA), mB = findOrCreateVirt(pB);
+      if (!mA || !mB || mA.tok === mB.tok) return null;
+      const matched = GEO.matchSegment(pA, pB, polyCtx);
+      if (matched.kind === 'wall' || matched.kind === 'diff') return null;
+
+      const subWall = findContainingWall(pA, pB);
+      const key = makeSegKey(mA, mB);
+      if (!segMap.has(key)) {
+        const geomLen = GEO.dist(pA, pB);
+        const manualRaw = mbLookup ? mbLookup[key] : undefined;
+        const hasManual = Number.isFinite(manualRaw) && manualRaw > 0.001;
+        const kind = subWall ? 'subWall' : (kindHint || (mA.isVirt || mB.isVirt ? 'sliceLine' : 'triDiag'));
+        const baseName = makeSegName(mA, mB);
+        segMap.set(key, {
+          key, baseName, kind, mA, mB,
+          p1: { x: pA.x, y: pA.y }, p2: { x: pB.x, y: pB.y },
+          geomLen,
+          hasManual,
+          manualVal: hasManual ? manualRaw : null,
+          derivedLen: geomLen,
+          effectiveLen: hasManual ? manualRaw : geomLen,
+          method: hasManual ? 'manual' : (subWall ? 'needMeasure' : 'needMeasure'),
+          needsMeasure: !hasManual,
+          formulaSym: '',
+          formulaSub: '',
+          parentWallKey: subWall ? subWall.key : null,
+          parentWallLabel: subWall ? subWall.label : null,
+          parentWallLen: subWall ? subWall.len : null,
+          complementaryKeys: [],
+          complementaryNames: [],
+          sections: [],
+        });
+      }
+      const info = segMap.get(key);
+      if (secObj && !info.sections.includes(secObj)) info.sections.push(secObj);
+      return info;
+    };
+
+    // Регистрируем все внутренние и дробные отрезки всех участков
+    secs.forEach(sec => {
+      if (sec.type === 'gauss') return;
+      const pts = sec.pts || [];
+      for (let i = 0; i < pts.length; i++) {
+        const pa = pts[i], pb = pts[(i + 1) % pts.length];
+        const kindHint = (sec.type === 'triangle' && pa.vIdx >= 0 && pb.vIdx >= 0) ? 'triDiag' : 'sliceLine';
+        registerSeg(pa, pb, kindHint, sec);
+      }
+    });
+
+    // 1) Связываем смежные отрезки на одной стене (например, DT₁ и T₁E вдоль DE)
+    const byWall = new Map();
+    segMap.forEach(si => {
+      if (si.kind === 'subWall' && si.parentWallKey) {
+        if (!byWall.has(si.parentWallKey)) byWall.set(si.parentWallKey, []);
+        byWall.get(si.parentWallKey).push(si);
+      }
+    });
+    byWall.forEach(list => {
+      if (list.length < 2) return;
+      list.forEach(si => {
+        const others = list.filter(o => o.key !== si.key);
+        si.complementaryKeys = others.map(o => o.key);
+        si.complementaryNames = others.map(o => o.baseName);
+      });
+      // Если все кроме одного измерены — последний вычисляется как стена − сумма измеренных!
+      const propagateWall = () => {
+        const unmeasured = list.filter(o => !o.hasManual && o.method !== 'wallComplement');
+        if (unmeasured.length === 1) {
+          const target = unmeasured[0];
+          const known = list.filter(o => o.key !== target.key);
+          const val = target.parentWallLen - known.reduce((s, k) => s + k.effectiveLen, 0);
+          if (val > 0.001) {
+            target.derivedLen = val;
+            target.effectiveLen = val;
+            target.method = 'wallComplement';
+            target.needsMeasure = false;
+            target.formulaSym = `${target.parentWallLabel} − ${known.map(k => k.baseName).join(' − ')}`;
+            target.formulaSub = `${GEO.fmtDisp(target.parentWallLen, 3)} − ${known.map(k => GEO.fmtDisp(k.effectiveLen, 3)).join(' − ')} = ${GEO.fmtDisp(val, 3)} м`;
+          }
+        }
+      };
+      propagateWall();
+    });
+
+    // 2) Расчёт внутренних диагоналей и линий разбиения по т. Пифагора / т. косинусов
+    const angleAtPt = (v, q1, q2) => {
+      const x1 = q1.x - v.x, y1 = q1.y - v.y, x2 = q2.x - v.x, y2 = q2.y - v.y;
+      const l1 = Math.hypot(x1, y1), l2 = Math.hypot(x2, y2);
+      if (l1 < 1e-6 || l2 < 1e-6) return 0;
+      return (Math.acos(Math.max(-1, Math.min(1, (x1 * x2 + y1 * y2) / (l1 * l2)))) * 180) / Math.PI;
+    };
+
+    const diagKeys = Array.from(segMap.keys()).filter(k => ['triDiag', 'sliceLine'].includes(segMap.get(k).kind));
+    for (let pass = 0; pass < diagKeys.length + 1; pass++) {
+      let improved = false;
+      for (const dk of diagKeys) {
+        const si = segMap.get(dk);
+        if (si.hasManual || si.method === 'pythagoras' || si.method === 'cosines') continue;
+        // Ищем треугольник, в котором si — сторона, а две другие известны
+        for (const sec of si.sections) {
+          if (sec.type !== 'triangle') continue;
+          const pts = sec.pts;
+          let eIdx = -1;
+          for (let i = 0; i < 3; i++) {
+            const pa = pts[i], pb = pts[(i + 1) % 3];
+            const k = makeSegKey(findOrCreateVirt(pa), findOrCreateVirt(pb));
+            if (k === dk) { eIdx = i; break; }
+          }
+          if (eIdx < 0) continue;
+          const opp = pts[(eIdx + 2) % 3];
+          const p1 = pts[eIdx], p2 = pts[(eIdx + 1) % 3];
+          const sideInfo = (a, b) => {
+            const mt = GEO.matchSegment(a, b, polyCtx);
+            if (mt.kind === 'wall' || mt.kind === 'diff') return { known: true, len: mt.len, name: mt.name };
+            const k = makeSegKey(findOrCreateVirt(a), findOrCreateVirt(b));
+            const o = segMap.get(k);
+            if (o && (o.hasManual || o.method === 'wallComplement' || o.method === 'pythagoras' || o.method === 'cosines')) {
+              return { known: true, len: o.effectiveLen, name: o.baseName };
+            }
+            return { known: false };
+          };
+          const s1 = sideInfo(opp, p1), s2 = sideInfo(opp, p2);
+          if (s1.known && s2.known) {
+            const ang = angleAtPt(opp, p1, p2);
+            const oppName = findOrCreateVirt(opp).label;
+            if (Math.abs(ang - 90) < 0.8) {
+              const val = Math.hypot(s1.len, s2.len);
+              si.derivedLen = val;
+              si.effectiveLen = val;
+              si.method = 'pythagoras';
+              si.needsMeasure = false;
+              si.formulaSym = `√(${s1.name}² + ${s2.name}²)`;
+              si.formulaSub = `√(${GEO.fmtDisp(s1.len, 3)}² + ${GEO.fmtDisp(s2.len, 3)}²) = ${GEO.fmtDisp(val, 3)} м`;
+              improved = true;
+              break;
+            } else {
+              const rad = (ang * Math.PI) / 180;
+              const val = Math.sqrt(Math.max(0, s1.len * s1.len + s2.len * s2.len - 2 * s1.len * s2.len * Math.cos(rad)));
+              si.derivedLen = val;
+              si.effectiveLen = val;
+              si.method = 'cosines';
+              si.needsMeasure = false;
+              si.formulaSym = `√(${s1.name}² + ${s2.name}² − 2·${s1.name}·${s2.name}·cos(${fmtAngle(ang)}°))`;
+              si.formulaSub = `√(${GEO.fmtDisp(s1.len, 3)}² + ${GEO.fmtDisp(s2.len, 3)}² − 2·${GEO.fmtDisp(s1.len, 3)}·${GEO.fmtDisp(s2.len, 3)}·cos(${fmtAngle(ang)}°)) = ${GEO.fmtDisp(val, 3)} м`;
+              improved = true;
+              break;
+            }
+          }
+        }
+      }
+      if (!improved) break;
+    }
+
+    return { segMap, virtPoints };
+  },
+  // Обогащает участок точными формулами и этапами вычисления из входных данных
+  enrichSectionWithInputs(sec, polyCtx, decompMode, segCtx, mbLookup) {
+    const steps = [];
+    const helpers = [];
+    const sectionSegInfos = [];
+
+    // Подбирает минимальное число знаков, чтобы формула давала точную площадь (приоритет 3 знака = 1 мм)
+    const pickVerified = (builder, targetArea) => {
+      const decOrder = [3, 4, 5];
+      let fallback = null;
+      for (const d of decOrder) {
+        const obj = builder(d);
+        const clean = sanitizeCopyExpr(obj.copyExpr);
+        const ev = Math.abs(safeEvalMath(clean));
+        const res = { ...obj, copyExpr: clean, evalArea: Number.isFinite(ev) ? ev : targetArea, usedDec: d };
+        if (!fallback) fallback = res;
+        if (d === 3 && Math.abs(res.evalArea - targetArea) <= Math.max(0.002, targetArea * 0.0015)) return res;
+        if (d > 3 && Math.abs(res.evalArea - targetArea) <= 0.0005) return res;
+      }
+      return fallback;
+    };
+
+    const resolveSeg = (pa, pb) => {
+      const matched = GEO.matchSegment(pa, pb, polyCtx);
+      const vpA = (pa.vIdx < 0 && segCtx) ? segCtx.virtPoints.find(v => Math.hypot(v.x - pa.x, v.y - pa.y) < 2e-3) : null;
+      const vpB = (pb.vIdx < 0 && segCtx) ? segCtx.virtPoints.find(v => Math.hypot(v.x - pb.x, v.y - pb.y) < 2e-3) : null;
+      const tokA = pa.vIdx >= 0 ? `v${pa.vIdx}` : (vpA ? vpA.tok : null);
+      const tokB = pb.vIdx >= 0 ? `v${pb.vIdx}` : (vpB ? vpB.tok : null);
+      let segInfo = null;
+      if (segCtx && tokA && tokB && tokA !== tokB) {
+        const key = (pa.vIdx >= 0 && pb.vIdx >= 0) ? `pair_${Math.min(pa.vIdx, pb.vIdx)}_${Math.max(pa.vIdx, pb.vIdx)}` : `seg_${[tokA, tokB].sort().join('_')}`;
+        segInfo = segCtx.segMap.get(key) || null;
+      }
+      if (segInfo && !sectionSegInfos.includes(segInfo)) sectionSegInfos.push(segInfo);
+      const len = segInfo ? segInfo.effectiveLen : matched.len;
+      const name = segInfo ? segInfo.baseName : matched.name;
+      const isManual = segInfo ? segInfo.hasManual : false;
+      const isDiag = matched.kind === 'diag' && (!segInfo || segInfo.kind === 'triDiag' || segInfo.kind === 'sliceLine');
+      return { ...matched, len, name, isManual, isDiag, segInfo, pa, pb };
+    };
+
+    const describeSeg = (siOrEdge) => {
+      const e = siOrEdge.segInfo ? siOrEdge : { segInfo: siOrEdge };
+      const si = e.segInfo;
+      if (!si) {
+        if (e.kind === 'wall') return e.isFict ? 'фиктивный размер стены' : 'входная стена';
+        if (e.kind === 'diff') return `из стен: ${e.formulaSym}`;
+        return 'с чертежа';
+      }
+      if (si.hasManual) return 'ручной замер';
+      if (si.method === 'wallComplement') return `вычислено: ${si.derivedSym || si.formulaSym}`;
+      if (si.method === 'pythagoras') return 'обяз. расч., т. Пифагора';
+      if (si.kind === 'subWall') {
+        const alt = si.complementaryNames.length > 0 ? ` или ${si.complementaryNames.join(', ')}` : '';
+        return `часть стены ${si.parentWallLabel} — обяз. замер${alt}`;
+      }
+      if (si.kind === 'sliceLine') return 'линия разбиения — обяз. замер на чертеже';
+      if (si.method === 'cosines') return 'обяз. расч., т. косинусов';
+      return 'обяз. замер рулеткой';
+    };
+
+    // --- А. Прямоугольник / квадрат ---
+    if (sec.type === 'rect') {
+      const eW = resolveSeg(sec.pts[0], sec.pts[1]);
+      const eH = resolveSeg(sec.pts[1], sec.pts[2]);
+      const w = eW.len, h = eH.len, areaR = w * h;
+      const isSq = Math.abs(w - h) < 0.005;
+      const built = pickVerified((d) => ({
+        sym: isSq ? 'S = a²' : 'S = a · b',
+        copyExpr: isSq ? `${GEO.fmtSmart(w, d)} * ${GEO.fmtSmart(w, d)}` : `${GEO.fmtSmart(w, d)} * ${GEO.fmtSmart(h, d)}`,
+        subBody: isSq ? `${GEO.fmtDisp(w, d)}²` : `${GEO.fmtDisp(w, d)} · ${GEO.fmtDisp(h, d)}`,
+      }), areaR);
+      steps.push(`a = ${eW.name} = ${GEO.fmtDisp(w, built.usedDec)} м (${describeSeg(eW)})`);
+      steps.push(`b = ${eH.name} = ${GEO.fmtDisp(h, built.usedDec)} м (${describeSeg(eH)})`);
+      helpers.push({ type: 'rightAngle', at: sec.pts[0], p1: sec.pts[1], p2: sec.pts[3] });
+      helpers.push({ type: 'sideLabel', p1: sec.pts[0], p2: sec.pts[1], text: `a=${eW.isFict ? '~' : ''}${GEO.fmtDisp(w, 3)}` });
+      helpers.push({ type: 'sideLabel', p1: sec.pts[1], p2: sec.pts[2], text: `b=${eH.isFict ? '~' : ''}${GEO.fmtDisp(h, 3)}` });
+      const finalEval = Math.abs(built.evalArea - areaR) > 0.0005 ? built.evalArea : areaR;
+      return {
+        ...sec, area: areaR, displayArea: areaR,
+        hasFict: eW.isFict || eH.isFict, hasManualBase: eW.isManual || eH.isManual,
+        manualBaseInfo: null, internalDiagInfos: sectionSegInfos,
+        formulaSym: built.sym, formulaSub: `S = ${built.subBody} = ${GEO.fmtDisp(finalEval, 3)} м²`,
+        copyExpr: built.copyExpr, steps, helpers, altFormula: '',
+      };
+    }
+
+    // --- Б. Трапеция / параллелограмм (БЕЗ sin и cos, высота по теореме Пифагора!) ---
+    if (sec.type === 'trapezoid' || sec.type === 'parallelogram') {
+      const bl = sec.pts[0], br = sec.pts[1], tr = sec.pts[2], tl = sec.pts[3];
+      const eBot = resolveSeg(bl, br);
+      const eTop = resolveSeg(tl, tr);
+      const eLeft = resolveSeg(bl, tl);
+      const eRight = resolveSeg(br, tr);
+
+      // Определяем, нужно ли внутреннее основание (например GD) как интерактивный замер
+      const botIsDirectWall = eBot.kind === 'wall';
+      const botKey = (bl.vIdx >= 0 && br.vIdx >= 0) ? `pair_${Math.min(bl.vIdx, br.vIdx)}_${Math.max(bl.vIdx, br.vIdx)}` : null;
+      const botName = (bl.vIdx >= 0 && br.vIdx >= 0) ? `${vertexLabel(Math.min(bl.vIdx, br.vIdx))}${vertexLabel(Math.max(bl.vIdx, br.vIdx))}` : eBot.name;
+      const manualBaseVal = (botKey && mbLookup && Number.isFinite(mbLookup[botKey]) && mbLookup[botKey] > 0.001) ? mbLookup[botKey] : null;
+      const hasManualBase = manualBaseVal !== null;
+      const derivedBotLen = eBot.len;
+      const effBotLen = hasManualBase ? manualBaseVal : derivedBotLen;
+
+      let manualBaseInfo = null;
+      if (!botIsDirectWall && botKey) {
+        manualBaseInfo = {
+          key: botKey, baseName: botName, kind: 'trapBase',
+          p1: { x: bl.x, y: bl.y }, p2: { x: br.x, y: br.y },
+          geomLen: GEO.dist(bl, br), derivedLen: derivedBotLen,
+          derivedLabel: eBot.kind === 'diff' ? `из стен (${eBot.formulaSym})` : 'по чертежу',
+          hasManual: hasManualBase, manualVal: manualBaseVal,
+          effectiveLen: effBotLen,
+          method: hasManualBase ? 'manual' : (eBot.kind === 'diff' ? 'diff' : 'geom'),
+        };
+      }
+
+      const a = effBotLen, b = eTop.len;
+      const c1 = eLeft.len, c2 = eRight.len;
+      const isIsosceles = Math.abs(c1 - c2) < 0.008;
+      const geomH = Math.abs(tl.y - bl.y);
+      let h = geomH;
+      let hExprSym = '', hExprDisp = '', hExprCopy = '';
+      let geomInvalid = false;
+
+      if (sec.type === 'parallelogram') {
+        h = Math.sqrt(Math.max(0, c1 * c1 - Math.pow(tl.x - bl.x, 2)));
+        const dx = Math.abs(tl.x - bl.x);
+        const built = pickVerified((d) => ({
+          sym: 'S = a · h',
+          copyExpr: `${GEO.fmtSmart(a, d)} * sqrt(${GEO.fmtSmart(c1, d)}*${GEO.fmtSmart(c1, d)} - ${GEO.fmtSmart(dx, d)}*${GEO.fmtSmart(dx, d)})`,
+          subBody: `${GEO.fmtDisp(a, d)} · √(${GEO.fmtDisp(c1, d)}² − ${GEO.fmtDisp(dx, d)}²)`,
+        }), a * h);
+        steps.push(`a = ${botName} = ${GEO.fmtDisp(a, built.usedDec)} м (${hasManualBase ? 'ручной замер' : describeSeg(eBot)})`);
+        steps.push(`c = ${eLeft.name} = ${GEO.fmtDisp(c1, built.usedDec)} м (${describeSeg(eLeft)})`);
+        steps.push(`x = ${GEO.fmtDisp(dx, built.usedDec)} м (смещение), h = √(c² − x²) = ${GEO.fmtDisp(h, built.usedDec)} м`);
+        const foot = { x: tl.x, y: bl.y };
+        helpers.push({ type: 'height', p1: tl, p2: foot, text: `h=${GEO.fmtDisp(h, 3)}` });
+        helpers.push({ type: 'rightAngle', at: foot, p1: tl, p2: br });
+        const finalEval = Math.abs(built.evalArea - a * h) > 0.0005 ? built.evalArea : a * h;
+        return {
+          ...sec, area: a * h, displayArea: a * h,
+          hasFict: eBot.isFict || eLeft.isFict, hasManualBase,
+          manualBaseInfo, internalDiagInfos: sectionSegInfos,
+          formulaSym: 'S = a · h', formulaSub: `S = ${built.subBody} = ${GEO.fmtDisp(finalEval, 3)} м²`,
+          copyExpr: built.copyExpr, steps, helpers, altFormula: '',
+        };
+      }
+
+      // Для трапеции: x1 вычисляем БЕЗ sin/cos
+      let x1 = 0, x2 = 0, xFormulaText = '';
+      const diff = a - b;
+      const x1Geom = Math.abs(tl.x - bl.x);
+      const x2Geom = Math.abs(br.x - tr.x);
+
+      if (Math.abs(x1Geom) < 0.006 && c1 > 0) {
+        // Прямоугольная трапеция слева
+        x1 = 0; x2 = Math.abs(diff);
+        h = c1;
+        hExprSym = 'h = c₁';
+        xFormulaText = `прямоугольная трапеция, высота равна ${eLeft.name}`;
+      } else if (Math.abs(x2Geom) < 0.006 && c2 > 0) {
+        // Прямоугольная трапеция справа
+        x2 = 0; x1 = Math.abs(diff);
+        h = c2;
+        hExprSym = 'h = c₂';
+        xFormulaText = `прямоугольная трапеция, высота равна ${eRight.name}`;
+      } else if (isIsosceles) {
+        x1 = Math.abs(diff) * 0.5;
+        x2 = x1;
+        if (c1 <= x1 + 1e-4) { geomInvalid = true; h = 0; }
+        else h = Math.sqrt(c1 * c1 - x1 * x1);
+        xFormulaText = `x₁ = x₂ = (|a − b|) / 2 = ${GEO.fmtDisp(x1, 3)} м`;
+      } else if (Math.abs(diff) > 0.005) {
+        // Общая трапеция по 4 сторонам (теорема Пифагора!)
+        x1 = (diff * diff + c1 * c1 - c2 * c2) / (2 * diff);
+        const h2 = c1 * c1 - x1 * x1;
+        if (h2 < -1e-4) { geomInvalid = true; h = 0; }
+        else h = Math.sqrt(Math.max(0, h2));
+        x2 = Math.abs(diff) - Math.abs(x1);
+        xFormulaText = `x₁ = ((a−b)² + c₁² − c₂²) / (2·(a−b)) = ${GEO.fmtDisp(Math.abs(x1), 3)} м`;
+      } else {
+        x1 = x1Geom; x2 = x2Geom; h = geomH;
+        xFormulaText = `x₁ = ${GEO.fmtDisp(x1, 3)} м`;
+      }
+
+      const areaR = geomInvalid ? 0 : 0.5 * (a + b) * h;
+      const built = geomInvalid ? { copyExpr: '0', subBody: '', evalArea: 0, usedDec: 3 } : pickVerified((d) => {
+        const aC = GEO.fmtSmart(a, d), bC = GEO.fmtSmart(b, d), c1C = GEO.fmtSmart(c1, d), c2C = GEO.fmtSmart(c2, d);
+        const aD = GEO.fmtDisp(a, d), bD = GEO.fmtDisp(b, d), c1D = GEO.fmtDisp(c1, d), c2D = GEO.fmtDisp(c2, d);
+        if (hExprSym === 'h = c₁') {
+          return {
+            sym: 'S = 0,5 · (a + b) · h',
+            copyExpr: `0.5 * (${aC} + ${bC}) * ${c1C}`,
+            subBody: `0,5 · (${aD} + ${bD}) · ${c1D}`,
+          };
+        }
+        if (hExprSym === 'h = c₂') {
+          return {
+            sym: 'S = 0,5 · (a + b) · h',
+            copyExpr: `0.5 * (${aC} + ${bC}) * ${c2C}`,
+            subBody: `0,5 · (${aD} + ${bD}) · ${c2D}`,
+          };
+        }
+        if (isIsosceles) {
+          return {
+            sym: 'S = 0,5 · (a + b) · h',
+            copyExpr: `0.5 * (${aC} + ${bC}) * sqrt(${c1C}*${c1C} - ((${aC}-${bC})/2)*((${aC}-${bC})/2))`,
+            subBody: `0,5 · (${aD} + ${bD}) · √(${c1D}² − ((${aD} − ${bD})/2)²)`,
+          };
+        }
+        const xD = GEO.fmtDisp(Math.abs(x1), d);
+        const xC = GEO.fmtSmart(Math.abs(x1), d);
+        return {
+          sym: 'S = 0,5 · (a + b) · h',
+          copyExpr: `0.5 * (${aC} + ${bC}) * sqrt(${c1C}*${c1C} - (${xC})*(${xC}))`,
+          subBody: `0,5 · (${aD} + ${bD}) · √(${c1D}² − ${xD}²)`,
+        };
+      }, areaR);
+
+      steps.push(`b = ${eTop.name} = ${GEO.fmtDisp(b, built.usedDec)} м (${describeSeg(eTop)})`);
+      steps.push(`a = ${botName} = ${GEO.fmtDisp(a, built.usedDec)} м (${hasManualBase ? 'ручной замер' : (eBot.kind === 'diff' ? `из стен: ${eBot.formulaSym}` : describeSeg(eBot))})`);
+      steps.push(`c₁ = ${eLeft.name} = ${GEO.fmtDisp(c1, built.usedDec)} м (${describeSeg(eLeft)})`);
+      if (!isIsosceles || eRight.isManual) {
+        steps.push(`c₂ = ${eRight.name} = ${GEO.fmtDisp(c2, built.usedDec)} м (${describeSeg(eRight)})`);
+      }
+      if (xFormulaText) steps.push(xFormulaText);
+      if (!geomInvalid && !hExprSym) {
+        steps.push(`h = √(${eLeft.name}² − x₁²) = √(${GEO.fmtDisp(c1, built.usedDec)}² − ${GEO.fmtDisp(Math.abs(x1), built.usedDec)}²) = ${GEO.fmtDisp(h, 3)} м (теорема Пифагора)`);
+      } else if (!geomInvalid) {
+        steps.push(`${hExprSym} = ${GEO.fmtDisp(h, 3)} м`);
+      }
+
+      // Вспомогательная графика при наведении на трапецию
+      const footL = { x: tl.x, y: bl.y };
+      const footR = { x: tr.x, y: br.y };
+      if (Math.abs(tl.x - bl.x) > 0.01) {
+        helpers.push({ type: 'height', p1: tl, p2: footL, text: `h=${GEO.fmtDisp(h, 3)}` });
+        helpers.push({ type: 'rightAngle', at: footL, p1: tl, p2: br });
+        helpers.push({ type: 'projLabel', p1: bl, p2: footL, text: `x₁=${GEO.fmtDisp(Math.abs(x1), 3)}` });
+      }
+      if (Math.abs(tr.x - br.x) > 0.01) {
+        helpers.push({ type: 'height', p1: tr, p2: footR, text: Math.abs(tl.x - bl.x) <= 0.01 ? `h=${GEO.fmtDisp(h, 3)}` : '' });
+        helpers.push({ type: 'rightAngle', at: footR, p1: tr, p2: bl });
+        if (!isIsosceles) helpers.push({ type: 'projLabel', p1: footR, p2: br, text: `x₂=${GEO.fmtDisp(Math.abs(x2), 3)}` });
+      }
+
+      const finalEval = Math.abs(built.evalArea - areaR) > 0.0005 ? built.evalArea : areaR;
+      let altFormula = '';
+      if (geomInvalid) {
+        altFormula = `Невозможно построить трапецию с замером ${botName} = ${GEO.fmtDisp(a, 3)} м (боковая сторона короче проекции).`;
+      } else if (manualBaseInfo && !hasManualBase) {
+        altFormula = `Нажмите на «↔ ${botName}» на чертеже, чтобы ввести ручной замер основания.`;
+      } else if (Math.abs(built.evalArea - areaR) > 0.0005) {
+        altFormula = `Разница ${GEO.fmtDisp(Math.abs(built.evalArea - areaR), 3)} м² связана с округлением сторон до 1 мм.`;
+      }
+
+      return {
+        ...sec, area: areaR, displayArea: areaR, geomInvalid,
+        hasFict: eBot.isFict || eTop.isFict || eLeft.isFict || eRight.isFict,
+        hasManualBase: hasManualBase || eTop.isManual || eLeft.isManual || eRight.isManual,
+        manualBaseInfo, internalDiagInfos: sectionSegInfos,
+        formulaSym: 'S = 0,5 · (a + b) · h',
+        formulaSub: geomInvalid ? `S = невозможно (проверьте замер ${botName})` : `S = ${built.subBody} = ${GEO.fmtDisp(finalEval, 3)} м²`,
+        copyExpr: geomInvalid ? '0' : built.copyExpr,
+        steps, helpers, altFormula,
+      };
+    }
+
+    // --- В. Полоса Гаусса ---
+    if (sec.type === 'gauss') {
+      const isNeg = sec.signedArea < 0;
+      const signStr = isNeg ? '−' : '+';
+      const copySign = isNeg ? '-' : '';
+      const w = sec.dx, h1 = sec.h1, h2 = sec.h2;
+      const eWall = resolveSeg(sec.p, sec.q);
+      if (sec.gaussKind === 'rect') {
+        const areaR = Math.abs(sec.signedArea);
+        const built = pickVerified((d) => ({
+          sym: `S = ${signStr}h · Δx`,
+          copyExpr: `${copySign}(${GEO.fmtSmart(h1, d)} * ${GEO.fmtSmart(w, d)})`,
+          subBody: `${signStr}${GEO.fmtDisp(h1, d)} · ${GEO.fmtDisp(w, d)}`,
+        }), areaR);
+        steps.push(`Горизонтальный отрезок ${eWall.name} (${describeSeg(eWall)})`);
+        steps.push(`h = y − y₀ = ${GEO.fmtDisp(h1, built.usedDec)} м, Δx = ${GEO.fmtDisp(w, built.usedDec)} м`);
+        return {
+          ...sec, area: areaR, displayArea: sec.signedArea,
+          hasFict: eWall.isFict, hasManualBase: false,
+          manualBaseInfo: null, internalDiagInfos: [],
+          formulaSym: built.sym, formulaSub: `S = ${built.subBody} = ${signStr}${GEO.fmtDisp(areaR, 3)} м²`,
+          copyExpr: built.copyExpr, steps, helpers: [], altFormula: '',
+        };
+      } else if (sec.gaussKind === 'tri') {
+        const hMax = Math.max(h1, h2);
+        const areaR = Math.abs(sec.signedArea);
+        const built = pickVerified((d) => ({
+          sym: `S = ${signStr}0,5 · h · Δx`,
+          copyExpr: `${copySign}(0.5 * ${GEO.fmtSmart(hMax, d)} * ${GEO.fmtSmart(w, d)})`,
+          subBody: `${signStr}0,5 · ${GEO.fmtDisp(hMax, d)} · ${GEO.fmtDisp(w, d)}`,
+        }), areaR);
+        steps.push(`Отрезок ${eWall.name} касается базовой линии y₀ (${describeSeg(eWall)})`);
+        steps.push(`h = ${GEO.fmtDisp(hMax, built.usedDec)} м, Δx = ${GEO.fmtDisp(w, built.usedDec)} м`);
+        return {
+          ...sec, area: areaR, displayArea: sec.signedArea,
+          hasFict: eWall.isFict, hasManualBase: false,
+          manualBaseInfo: null, internalDiagInfos: [],
+          formulaSym: built.sym, formulaSub: `S = ${built.subBody} = ${signStr}${GEO.fmtDisp(areaR, 3)} м²`,
+          copyExpr: built.copyExpr, steps, helpers: [], altFormula: '',
+        };
+      } else {
+        const areaR = Math.abs(sec.signedArea);
+        const built = pickVerified((d) => ({
+          sym: `S = ${signStr}0,5 · (h₁ + h₂) · Δx`,
+          copyExpr: `${copySign}(0.5 * (${GEO.fmtSmart(h1, d)} + ${GEO.fmtSmart(h2, d)}) * ${GEO.fmtSmart(w, d)})`,
+          subBody: `${signStr}0,5 · (${GEO.fmtDisp(h1, d)} + ${GEO.fmtDisp(h2, d)}) · ${GEO.fmtDisp(w, d)}`,
+        }), areaR);
+        steps.push(`Наклонный отрезок ${eWall.name} (${describeSeg(eWall)})`);
+        steps.push(`h₁ = ${GEO.fmtDisp(h1, built.usedDec)} м, h₂ = ${GEO.fmtDisp(h2, built.usedDec)} м, Δx = ${GEO.fmtDisp(w, built.usedDec)} м`);
+        return {
+          ...sec, area: areaR, displayArea: sec.signedArea,
+          hasFict: eWall.isFict, hasManualBase: false,
+          manualBaseInfo: null, internalDiagInfos: [],
+          formulaSym: built.sym, formulaSub: `S = ${built.subBody} = ${signStr}${GEO.fmtDisp(areaR, 3)} м²`,
+          copyExpr: built.copyExpr, steps, helpers: [], altFormula: '',
+        };
+      }
+    }
+
+    // --- Г. Треугольник (ПРИОРИТЕТ: прямоугольный 0,5·a·b → 0,5·a·b·sin(γ) → Герон с диагональю) ---
+    const p0 = sec.pts[0], p1 = sec.pts[1], p2 = sec.pts[2];
+    const edgesInfo = [resolveSeg(p0, p1), resolveSeg(p1, p2), resolveSeg(p2, p0)];
+    const angleAtCorner = (vtx, q1, q2) => {
+      const v1x = q1.x - vtx.x, v1y = q1.y - vtx.y, v2x = q2.x - vtx.x, v2y = q2.y - vtx.y;
+      const l1 = Math.hypot(v1x, v1y), l2 = Math.hypot(v2x, v2y);
+      if (l1 < 1e-6 || l2 < 1e-6) return 0;
+      return (Math.acos(Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / (l1 * l2)))) * 180) / Math.PI;
+    };
+    const getPtName = (pt) => {
+      if (pt.vIdx >= 0) return vertexLabel(pt.vIdx);
+      for (const ei of edgesInfo) {
+        const si = ei.segInfo;
+        if (!si) continue;
+        if (Math.hypot(si.mA.x - pt.x, si.mA.y - pt.y) < 3e-3) return si.mA.label;
+        if (Math.hypot(si.mB.x - pt.x, si.mB.y - pt.y) < 3e-3) return si.mB.label;
+      }
+      return 'T';
+    };
+    const isKnownEdge = (e) => e.kind === 'wall' || e.kind === 'diff' || e.isManual || (e.segInfo && e.segInfo.method === 'wallComplement');
+
+    // Сначала ВСЕГДА проверяем прямой угол (90°), даже если катет — часть стены (T₁E) или линия разбиения!
+    const triPts = [p0, p1, p2];
+    let rtIdx = -1;
+    for (let ci = 0; ci < 3; ci++) {
+      const cAng = angleAtCorner(triPts[ci], triPts[(ci + 1) % 3], triPts[(ci + 2) % 3]);
+      if (Math.abs(cAng - 90) < 0.8) { rtIdx = ci; break; }
+    }
+
+    if (rtIdx >= 0) {
+      const corner = triPts[rtIdx];
+      const otherA = triPts[(rtIdx + 1) % 3];
+      const otherB = triPts[(rtIdx + 2) % 3];
+      const legA = edgesInfo[rtIdx];
+      const legB = edgesInfo[(rtIdx + 2) % 3];
+      const hyp = edgesInfo[(rtIdx + 1) % 3];
+      const cornerName = getPtName(corner);
+
+      // 1) Стандартный прямоугольный треугольник: S = 0,5 · a · b
+      if (!hyp.isManual) {
+        const a = legA.len, b = legB.len, areaR = 0.5 * a * b;
+        const built = pickVerified((d) => ({
+          sym: 'S = 0,5 · a · b',
+          copyExpr: `0.5 * ${GEO.fmtSmart(a, d)} * ${GEO.fmtSmart(b, d)}`,
+          subBody: `0,5 · ${GEO.fmtDisp(a, d)} · ${GEO.fmtDisp(b, d)}`,
+        }), areaR);
+        steps.push(`a = ${legA.name} = ${GEO.fmtDisp(a, built.usedDec)} м (${describeSeg(legA)})`);
+        steps.push(`b = ${legB.name} = ${GEO.fmtDisp(b, built.usedDec)} м (${describeSeg(legB)})`);
+        steps.push(`∠${cornerName} = 90° (прямоугольный треугольник — гипотенуза ${hyp.name} не нужна для площади Δ)`);
+        if (hyp.segInfo && ['pythagoras', 'cosines'].includes(hyp.segInfo.method)) {
+          const hypRole = hyp.segInfo.kind === 'sliceLine' ? 'линия разбиения' : 'диагональ';
+          steps.push(`↳ ${hypRole} ${hyp.name} [обяз. расч. для соседнего участка]: ${hyp.segInfo.formulaSub}`);
+        }
+        helpers.push({ type: 'rightAngle', at: corner, p1: otherA, p2: otherB });
+        helpers.push({ type: 'sideLabel', p1: legA.pa, p2: legA.pb, text: `a=${legA.isFict ? '~' : ''}${GEO.fmtDisp(a, 3)}` });
+        helpers.push({ type: 'sideLabel', p1: legB.pa, p2: legB.pb, text: `b=${legB.isFict ? '~' : ''}${GEO.fmtDisp(b, 3)}` });
+        if (hyp.segInfo && hyp.segInfo.kind === 'triDiag') helpers.push({ type: 'diagHighlight', p1: hyp.pa, p2: hyp.pb });
+
+        const needLegNames = [legA, legB].filter(e => e.segInfo && e.segInfo.needsMeasure).map(e => e.segInfo.baseName);
+        const altMsg = needLegNames.length > 0
+          ? `Прямоугольный треугольник: ${needLegNames.length === 1 ? 'нужен замер катета' : 'нужны замеры катетов'} ${needLegNames.join(', ')}${hyp.segInfo ? ` (гипотенуза ${hyp.name} для площади Δ не нужна)` : ''}.`
+          : (hyp.segInfo ? `Прямоугольный треугольник: гипотенуза ${hyp.name} = ${GEO.fmtDisp(hyp.len, 3)} м ${hyp.segInfo.method === 'pythagoras' ? 'вычислена по т. Пифагора' : 'не нужна для площади этого Δ'}.` : '');
+        const finalEval = Math.abs(built.evalArea - areaR) > 0.0005 ? built.evalArea : areaR;
+        return {
+          ...sec, area: areaR, displayArea: areaR,
+          hasFict: legA.isFict || legB.isFict,
+          hasManualBase: legA.isManual || legB.isManual,
+          manualBaseInfo: null, internalDiagInfos: sectionSegInfos,
+          formulaSym: built.sym, formulaSub: `S = ${built.subBody} = ${GEO.fmtDisp(finalEval, 3)} м²`,
+          copyExpr: built.copyExpr, steps, helpers, altFormula: altMsg,
+        };
+      }
+
+      // 2) Если вручную замерена гипотенуза и только один катет — второй по т. Пифагора
+      if (isKnownEdge(legA) !== isKnownEdge(legB)) {
+        const knownLeg = isKnownEdge(legA) ? legA : legB;
+        const unknownLeg = isKnownEdge(legA) ? legB : legA;
+        if (!unknownLeg.isManual) {
+          const kLen = knownLeg.len, hLen = hyp.len;
+          const geomInvalid = hLen <= kLen + 0.001;
+          const uLen = geomInvalid ? 0 : Math.sqrt(hLen * hLen - kLen * kLen);
+          const areaRC = 0.5 * kLen * uLen;
+          const built = geomInvalid ? { copyExpr: '0', subBody: '', evalArea: 0, usedDec: 3 } : pickVerified((d) => {
+            const kC = GEO.fmtSmart(kLen, d), hC = GEO.fmtSmart(hLen, d);
+            const kD = GEO.fmtDisp(kLen, d), hD = GEO.fmtDisp(hLen, d);
+            return {
+              sym: 'S = 0,5 · a · √(c² − a²)',
+              copyExpr: `0.5 * ${kC} * sqrt(${hC}*${hC} - ${kC}*${kC})`,
+              subBody: `0,5 · ${kD} · √(${hD}² − ${kD}²)`,
+            };
+          }, areaRC);
+          steps.push(`a = ${knownLeg.name} = ${GEO.fmtDisp(kLen, built.usedDec)} м (${describeSeg(knownLeg)})`);
+          steps.push(`c = ${hyp.name} = ${GEO.fmtDisp(hLen, built.usedDec)} м (${describeSeg(hyp)})`);
+          steps.push(`∠${cornerName} = 90° (прямоугольный треугольник)`);
+          if (!geomInvalid) {
+            steps.push(`b = ${unknownLeg.name} = √(${hyp.name}² − ${knownLeg.name}²) = ${GEO.fmtDisp(uLen, built.usedDec)} м (теорема Пифагора)`);
+          }
+          helpers.push({ type: 'rightAngle', at: corner, p1: otherA, p2: otherB });
+          helpers.push({ type: 'sideLabel', p1: knownLeg.pa, p2: knownLeg.pb, text: `a=${knownLeg.isFict ? '~' : ''}${GEO.fmtDisp(kLen, 3)}` });
+          helpers.push({ type: 'diagHighlight', p1: hyp.pa, p2: hyp.pb });
+          const finalEval = Math.abs(built.evalArea - areaRC) > 0.0005 ? built.evalArea : areaRC;
+          return {
+            ...sec, area: areaRC, displayArea: areaRC, geomInvalid,
+            hasFict: knownLeg.isFict || hyp.isFict, hasManualBase: true,
+            manualBaseInfo: null, internalDiagInfos: sectionSegInfos,
+            formulaSym: 'S = 0,5 · a · √(c² − a²)',
+            formulaSub: geomInvalid
+              ? `S = невозможно (${hyp.name} ≤ ${knownLeg.name})`
+              : `S = ${built.subBody} = ${GEO.fmtDisp(finalEval, 3)} м²`,
+            copyExpr: geomInvalid ? '0' : built.copyExpr, steps, helpers,
+            altFormula: geomInvalid ? `Гипотенуза ${hyp.name} (${GEO.fmtDisp(hLen, 3)} м) должна быть длиннее катета ${knownLeg.name} (${GEO.fmtDisp(kLen, 3)} м).` : '',
+          };
+        }
+      }
+    }
+
+    // 3) В режиме «Авто» при 2 входных стенах и угле между ними — S = 0,5·a·b·sin(γ)
+    const hasAnyManualSeg = edgesInfo.some(e => e.isManual);
+    if (!hasAnyManualSeg && decompMode !== 'triangles') {
+      const realEdges = edgesInfo.filter(e => !e.isDiag);
+      if (realEdges.length === 2) {
+        const eA = realEdges[0], eB = realEdges[1];
+        const diagEdge = edgesInfo.find(e => e.isDiag);
+        const corner = (eA.pa === eB.pa || eA.pa === eB.pb) ? eA.pa : eA.pb;
+        const otherA = (eA.pa === corner) ? eA.pb : eA.pa;
+        const otherB = (eB.pa === corner) ? eB.pb : eB.pa;
+        const cornerAng = angleAtCorner(corner, otherA, otherB);
+        const cornerName = getPtName(corner);
+        const a = eA.len, b = eB.len, areaS = 0.5 * a * b * Math.sin((cornerAng * Math.PI) / 180);
+        const built = pickVerified((d) => {
+          const angDec = d >= 4 ? Math.max(2, d - 1) : 1;
+          const angC = GEO.fmtSmart(cornerAng, angDec);
+          const angD = GEO.fmtDisp(cornerAng, angDec);
+          return {
+            sym: 'S = 0,5 · a · b · sin(γ)',
+            copyExpr: `0.5 * ${GEO.fmtSmart(a, d)} * ${GEO.fmtSmart(b, d)} * sin(${angC}°)`,
+            subBody: `0,5 · ${GEO.fmtDisp(a, d)} · ${GEO.fmtDisp(b, d)} · sin(${angD}°)`,
+          };
+        }, areaS);
+        steps.push(`a = ${eA.name} = ${GEO.fmtDisp(a, built.usedDec)} м (${describeSeg(eA)})`);
+        steps.push(`b = ${eB.name} = ${GEO.fmtDisp(b, built.usedDec)} м (${describeSeg(eB)})`);
+        steps.push(`γ = ∠${cornerName} = ${fmtAngle(cornerAng)}° (внутренний угол)`);
+        if (diagEdge && diagEdge.segInfo) {
+          steps.push(`↳ диагональ ${diagEdge.name} не нужна (считаем через sin ∠${cornerName})`);
+        }
+        helpers.push({ type: 'sideLabel', p1: eA.pa, p2: eA.pb, text: `a=${eA.isFict ? '~' : ''}${GEO.fmtDisp(a, 3)}` });
+        helpers.push({ type: 'sideLabel', p1: eB.pa, p2: eB.pb, text: `b=${eB.isFict ? '~' : ''}${GEO.fmtDisp(b, 3)}` });
+        const finalEval = Math.abs(built.evalArea - areaS) > 0.0005 ? built.evalArea : areaS;
+        return {
+          ...sec, area: areaS, displayArea: areaS,
+          hasFict: eA.isFict || eB.isFict, hasManualBase: false,
+          manualBaseInfo: null, internalDiagInfos: sectionSegInfos,
+          formulaSym: built.sym, formulaSub: `S = ${built.subBody} = ${GEO.fmtDisp(finalEval, 3)} м²`,
+          copyExpr: built.copyExpr, steps, helpers,
+          altFormula: diagEdge ? `Диагональ ${diagEdge.name} отмечена пунктиром — кликните, если хотите заменить sin на замер.` : '',
+        };
+      }
+    }
+
+    // 4) Формула Герона с явным названием каждой диагонали / линии разбиения (НИКАКИХ «сторона 3»!)
+    const e0 = edgesInfo[0], e1 = edgesInfo[1], e2 = edgesInfo[2];
+    const a = e0.len, b = e1.len, c = e2.len;
+    const p = 0.5 * (a + b + c);
+    const rad = p * (p - a) * (p - b) * (p - c);
+    const geomInvalid = rad < 0;
+    const areaH = geomInvalid ? 0 : Math.sqrt(Math.max(0, rad));
+    const built = geomInvalid ? { copyExpr: '0', subBody: '', evalArea: 0, usedDec: 3 } : pickVerified((d) => {
+      const aC = GEO.fmtSmart(a, d), bC = GEO.fmtSmart(b, d), cC = GEO.fmtSmart(c, d);
+      const pVal = 0.5 * (a + b + c);
+      const pC = GEO.fmtSmart(pVal, d + 1);
+      const aD = GEO.fmtDisp(a, d), bD = GEO.fmtDisp(b, d), cD = GEO.fmtDisp(c, d);
+      const pD = GEO.fmtDisp(pVal, d + 1);
+      return {
+        sym: 'S = √(p · (p − a) · (p − b) · (p − c))',
+        copyExpr: `sqrt(${pC} * (${pC}-${aC}) * (${pC}-${bC}) * (${pC}-${cC}))`,
+        subBody: `√(${pD} · (${pD}−${aD}) · (${pD}−${bD}) · (${pD}−${cD}))`,
+      };
+    }, areaH);
+    const labelFor = (ei, letter) => {
+      const role = ei.segInfo ? (ei.segInfo.kind === 'sliceLine' ? 'линия разбиения ' : (ei.segInfo.kind === 'subWall' ? 'отрезок стены ' : 'диагональ ')) : '';
+      return `${letter} = ${role}${ei.name} = ${GEO.fmtDisp(ei.len, built.usedDec)} м [${describeSeg(ei)}]`;
+    };
+    steps.push(labelFor(e0, 'a'));
+    steps.push(labelFor(e1, 'b'));
+    steps.push(labelFor(e2, 'c'));
+    edgesInfo.forEach(ei => {
+      if (ei.segInfo && (ei.segInfo.method === 'pythagoras' || ei.segInfo.method === 'cosines')) {
+        steps.push(`↳ ${ei.name}: ${ei.segInfo.formulaSub}`);
+      }
+      if (ei.segInfo && ei.segInfo.kind === 'triDiag') {
+        helpers.push({ type: 'diagHighlight', p1: ei.pa, p2: ei.pb });
+      }
+    });
+    steps.push(`p = (a + b + c) / 2 = (${GEO.fmtDisp(a, built.usedDec)} + ${GEO.fmtDisp(b, built.usedDec)} + ${GEO.fmtDisp(c, built.usedDec)}) / 2 = ${GEO.fmtDisp(p, built.usedDec + 1)} м`);
+
+    const needList = sectionSegInfos.filter(s => s.needsMeasure).map(s => s.baseName);
+    const altMsg = geomInvalid
+      ? 'Неравенство треугольника нарушено — проверьте ручные замеры!'
+      : (needList.length > 0 ? `Нужны замеры на чертеже: ${needList.join(', ')} (отмечены жёлтым пунктиром — кликните для ввода).` : '');
+    const finalEval = Math.abs(built.evalArea - areaH) > 0.0005 ? built.evalArea : areaH;
+    return {
+      ...sec, area: areaH, displayArea: areaH, geomInvalid,
+      hasFict: edgesInfo.some(e => e.isFict),
+      hasManualBase: hasAnyManualSeg,
+      manualBaseInfo: null, internalDiagInfos: sectionSegInfos,
+      formulaSym: 'S = √(p · (p − a) · (p − b) · (p − c))',
+      formulaSub: geomInvalid ? 'S = невозможно (проверьте длины сторон)' : `S = ${built.subBody} = ${GEO.fmtDisp(finalEval, 3)} м²`,
+      copyExpr: geomInvalid ? '0' : built.copyExpr,
+      steps, helpers, altFormula: altMsg,
+    };
+  },
+};
