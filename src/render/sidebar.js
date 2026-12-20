@@ -1,6 +1,7 @@
 import { HOLE_COLOR, SECTION_PALETTE } from '../constants.js';
 import { pushHistory } from '../core/history.js';
 import { recalcAndRender } from '../core/model.js';
+import { resolveMeasurePoint } from '../core/snapping.js';
 import { deleteVertex, dissolveVertex, removeEdgeAt, splitEdgeAt } from '../core/topology.js';
 import { el } from '../dom.js';
 import { GEO } from '../geometry/core.js';
@@ -334,33 +335,13 @@ export function syncFictCardInput() {
 }
 
 export function renderExtraMeasuresCard() {
-  if (!el.extraPtASelect || !el.extraPtBSelect || !el.extraMeasuresList) return;
-  const prevA = el.extraPtASelect.value;
-  const prevB = el.extraPtBSelect.value;
-  el.extraPtASelect.innerHTML = '';
-  el.extraPtBSelect.innerHTML = '';
-  state.points.forEach((_, i) => {
-    const lbl = vertexLabel(i);
-    const oA = document.createElement('option');
-    oA.value = String(i); oA.textContent = lbl;
-    el.extraPtASelect.appendChild(oA);
-    const oB = document.createElement('option');
-    oB.value = String(i); oB.textContent = lbl;
-    el.extraPtBSelect.appendChild(oB);
-  });
-  if (state.points.length >= 2) {
-    el.extraPtASelect.value = (prevA && state.points[Number(prevA)]) ? prevA : '0';
-    el.extraPtBSelect.value = (prevB && state.points[Number(prevB)] && prevB !== el.extraPtASelect.value)
-      ? prevB
-      : (el.extraPtASelect.value === '2' ? '0' : String(Math.min(2, state.points.length - 1)));
-    const u = Number(el.extraPtASelect.value), v = Number(el.extraPtBSelect.value);
-    const k = `pair_${Math.min(u, v)}_${Math.max(u, v)}`;
-    const cur = state.manualBases[k];
-    if (document.activeElement !== el.extraLenInput && state.points[u] && state.points[v]) {
-      el.extraLenInput.value = fmtLenNum(Number.isFinite(cur) && cur > 0.001 ? cur : GEO.dist(state.points[u], state.points[v]));
-    }
-  } else {
-    el.extraLenInput.value = '';
+  if (!el.extraMeasuresList) return;
+  if (el.btnStartMeasureTool) {
+    const active = state.mode === 'measure';
+    el.btnStartMeasureTool.className = active
+      ? 'w-full px-3 py-1.5 rounded-xl bg-emerald-700 ring-2 ring-emerald-400 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors'
+      : 'w-full px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors';
+    el.btnStartMeasureTool.lastElementChild.textContent = active ? 'Режим «Замер» активен' : 'Нанести замер на чертеже';
   }
 
   // Какие ключи реально участвуют в текущем разбиении и формулах
@@ -372,11 +353,12 @@ export function renderExtraMeasuresCard() {
     });
   });
 
-  const entries = Object.entries(state.manualBases || {}).filter(([, val]) => Number.isFinite(val) && val > 0.001);
+  const baseEntries = Object.entries(state.manualBases || {}).filter(([, val]) => Number.isFinite(val) && val > 0.001);
+  const customEntries = (state.customMeasures || []).filter(cm => cm && Number.isFinite(cm.len) && cm.len > 0.001);
   el.extraMeasuresList.innerHTML = '';
-  if (entries.length === 0) return;
+  if (baseEntries.length === 0 && customEntries.length === 0) return;
 
-  entries.forEach(([k, val]) => {
+  baseEntries.forEach(([k, val]) => {
     let label = k;
     let geomL = null;
     let p1 = null, p2 = null;
@@ -421,13 +403,47 @@ export function renderExtraMeasuresCard() {
     el.extraMeasuresList.appendChild(row);
   });
 
-  if (entries.length > 1) {
+  customEntries.forEach(cm => {
+    const p1 = resolveMeasurePoint(cm.ref1, cm.p1);
+    const p2 = resolveMeasurePoint(cm.ref2, cm.p2);
+    const geomL = GEO.dist(p1, p2);
+    const diffMm = Math.round((cm.len - geomL) * 1000);
+    const diffHint = Math.abs(diffMm) >= 2 ? ` (${diffMm > 0 ? '+' : ''}${diffMm} мм)` : '';
+    const row = document.createElement('div');
+    row.className = 'flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800/70 text-[11px]';
+    row.innerHTML = `
+      <button type="button" data-cm-edit="${cm.id}" class="flex items-center gap-1.5 min-w-0 text-left hover:underline">
+        <span class="font-mono font-semibold text-emerald-800 dark:text-emerald-200 truncate">✓ ${cm.label}: ${fmtLen(cm.len)}</span>
+        <span class="text-[10px] px-1.5 py-0.5 rounded-full shrink-0 bg-slate-200/80 dark:bg-slate-800 text-slate-500 dark:text-slate-400">доп.</span>
+        ${diffHint ? `<span class="text-[10px] text-slate-400 hidden sm:inline shrink-0">${diffHint}</span>` : ''}
+      </button>
+      <button type="button" data-cm-del="${cm.id}" class="text-slate-400 hover:text-rose-500 px-1 shrink-0" title="Удалить замер">✕</button>
+    `;
+    row.querySelector('[data-cm-edit]').addEventListener('click', () => {
+      openBasePopover({
+        key: cm.id, baseName: cm.label, kind: 'customMeasure',
+        customId: cm.id, p1, p2, perp: !!cm.perp,
+        geomLen: geomL, derivedLen: geomL,
+        hasManual: true, manualVal: cm.len, effectiveLen: cm.len, method: 'manual',
+        ref1: cm.ref1, ref2: cm.ref2,
+      }, worldToScreen(0.5 * (p1.x + p2.x), 0.5 * (p1.y + p2.y)));
+    });
+    row.querySelector('[data-cm-del]').addEventListener('click', () => {
+      state.customMeasures = (state.customMeasures || []).filter(x => x.id !== cm.id);
+      pushHistory();
+      recalcAndRender();
+    });
+    el.extraMeasuresList.appendChild(row);
+  });
+
+  if (baseEntries.length + customEntries.length > 1) {
     const resetAllBtn = document.createElement('button');
     resetAllBtn.type = 'button';
     resetAllBtn.className = 'w-full text-[10.5px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline pt-0.5';
     resetAllBtn.textContent = 'Сбросить все доп. замеры';
     resetAllBtn.addEventListener('click', () => {
       state.manualBases = {};
+      state.customMeasures = [];
       pushHistory();
       recalcAndRender();
       showToast('Все дополнительные замеры сброшены');

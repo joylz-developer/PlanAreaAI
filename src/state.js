@@ -2,7 +2,7 @@
 export const state = {
   points: [],
   edges: [],
-  mode: 'edit', // 'draw' | 'points' | 'connect' | 'trim' | 'edit'
+  mode: 'edit', // 'draw' | 'points' | 'connect' | 'measure' | 'trim' | 'edit'
   decompMode: 'auto', // 'auto' | 'triangles' | 'trapezoids'
   loopDecompModes: {}, // loopId -> 'auto' | 'triangles' | 'trapezoids'
   loopHoleOverrides: {}, // loopId -> true (вырез) | false (прибавить)
@@ -23,8 +23,11 @@ export const state = {
   fictEnabled: true,
   fictEdges: {}, // edgePairKey -> { len: number, enabled: boolean }
   manualBases: {}, // segKey -> number (метры)
+  customMeasures: [], // [{ id, label, len, perp, ref1, ref2, p1, p2 }]
   activeVertexIdx: -1,
   connectStartIdx: -1,
+  measureStart: null,
+  measureHover: null,
   trackedVertices: [],
   draftLenStr: '',
   mouseWorld: { x: 0, y: 0 },

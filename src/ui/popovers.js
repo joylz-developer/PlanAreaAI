@@ -114,6 +114,9 @@ export function openBasePopover(mb, anchorScreen) {
     el.bpSourceNote.textContent = (mb.method === 'pythagoras' || mb.method === 'cosines')
       ? `Вычислено: ${mb.formulaSym} = ${fmtLen(mb.derivedLen)}. При желании введите фактический замер рулеткой:`
       : `Внутренняя диагональ (по чертежу ${fmtLen(mb.geomLen)}). Введите замер рулеткой:`;
+  } else if (mb.kind === 'customMeasure') {
+    el.bpTitle.textContent = `Замер ${mb.baseName}`;
+    el.bpSourceNote.textContent = `По чертежу: ${fmtLen(mb.geomLen)}${mb.perp ? ' (перпендикуляр ⊥)' : ''}. Подтвердите или введите фактический замер рулеткой:`;
   } else {
     el.bpTitle.textContent = `Основание ${mb.baseName}`;
     el.bpSourceNote.textContent = `Расчётное значение ${mb.derivedLabel}: ${fmtLen(mb.derivedLen)}. Введите фактический замер рулеткой:`;

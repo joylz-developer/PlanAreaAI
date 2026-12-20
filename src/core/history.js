@@ -15,6 +15,7 @@ export function snapshotState() {
     fictEnabled: state.fictEnabled,
     fictEdges: state.fictEdges,
     manualBases: state.manualBases,
+    customMeasures: state.customMeasures,
     loopDecompModes: state.loopDecompModes,
     loopHoleOverrides: state.loopHoleOverrides,
     decompMode: state.decompMode,
@@ -44,6 +45,7 @@ export function restoreHistory(snapStr) {
     state.fictEnabled = s.fictEnabled !== false;
     state.fictEdges = s.fictEdges || {};
     state.manualBases = s.manualBases || {};
+    state.customMeasures = Array.isArray(s.customMeasures) ? s.customMeasures : [];
     state.loopDecompModes = s.loopDecompModes || {};
     state.loopHoleOverrides = s.loopHoleOverrides || {};
     state.decompMode = s.decompMode || 'auto';
@@ -52,6 +54,8 @@ export function restoreHistory(snapStr) {
     state.selectedEdges.clear();
     state.activeVertexIdx = -1;
     state.connectStartIdx = -1;
+    state.measureStart = null;
+    state.measureHover = null;
     state.wallEditIdx = -1;
     state.wallEditPreview = null;
     state.baseEditInfo = null;
@@ -79,6 +83,7 @@ export function saveLocal() {
       fictEnabled: state.fictEnabled,
       fictEdges: state.fictEdges,
       manualBases: state.manualBases,
+      customMeasures: state.customMeasures,
       loopDecompModes: state.loopDecompModes,
       loopHoleOverrides: state.loopHoleOverrides,
       decompMode: state.decompMode,
@@ -110,6 +115,7 @@ export function loadLocal() {
     state.fictEnabled = s.fictEnabled !== false;
     state.fictEdges = (s.fictEdges && typeof s.fictEdges === 'object') ? s.fictEdges : {};
     state.manualBases = (s.manualBases && typeof s.manualBases === 'object') ? s.manualBases : {};
+    state.customMeasures = Array.isArray(s.customMeasures) ? s.customMeasures : [];
     state.loopDecompModes = (s.loopDecompModes && typeof s.loopDecompModes === 'object') ? s.loopDecompModes : {};
     state.loopHoleOverrides = (s.loopHoleOverrides && typeof s.loopHoleOverrides === 'object') ? s.loopHoleOverrides : {};
     state.decompMode = ['auto', 'triangles', 'trapezoids'].includes(s.decompMode) ? s.decompMode : 'auto';

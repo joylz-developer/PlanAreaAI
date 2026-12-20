@@ -1,6 +1,6 @@
 import { GEO } from '../geometry/core.js';
 import { state } from '../state.js';
-import { parseUnitToMeters } from '../utils/format.js';
+import { parseUnitToMeters, worldToScreen } from '../utils/format.js';
 import { vertexLabel } from '../utils/math.js';
 import { getConnectedComponent, getEdgeDegree, isPointInsideAnyOuterRoom } from '../utils/svg.js';
 
@@ -155,4 +155,168 @@ export function getDraftTargetPoint(rawWorld) {
     info.isInsideCutout = isPointInsideAnyOuterRoom(info.pt);
   }
   return info;
+}
+
+// Восстанавливает актуальные мировые координаты привязки дополнительного замера при правке чертежа
+export function resolveMeasurePoint(ref, fallbackPt) {
+  if (!ref) return fallbackPt ? { x: fallbackPt.x, y: fallbackPt.y } : { x: 0, y: 0 };
+  if (ref.kind === 'vertex' && state.points[ref.vIdx]) {
+    return { x: state.points[ref.vIdx].x, y: state.points[ref.vIdx].y };
+  }
+  if (ref.kind === 'edge' && state.points[ref.u] && state.points[ref.v]) {
+    const a = state.points[ref.u], b = state.points[ref.v];
+    const t = Math.max(0, Math.min(1, ref.t));
+    return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+  }
+  if (ref.kind === 'base' && state.points[ref.u] && state.points[ref.v]) {
+    const a = state.points[ref.u], b = state.points[ref.v];
+    const t = Math.max(0, Math.min(1, ref.t));
+    return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+  }
+  return fallbackPt ? { x: fallbackPt.x, y: fallbackPt.y } : { x: 0, y: 0 };
+}
+
+// Интеллектуальная привязка инструмента «Замер»:
+// 1) вершины A, B... -> 2) виртуальные точки T₁ -> 3) перпендикуляр ⊥ к линии -> 4) середина стены -> 5) точка на стене / основании
+export function getMeasureSnapPoint(localScreen, rawWorld, anchorSnap = null) {
+  const distPx = (wx, wy) => {
+    const sp = worldToScreen(wx, wy);
+    return Math.hypot(sp.x - localScreen.x, sp.y - localScreen.y);
+  };
+
+  // 1) Существующие вершины чертежа
+  let bestV = null, bestVD = 16;
+  for (let i = 0; i < state.points.length; i++) {
+    const p = state.points[i];
+    const d = distPx(p.x, p.y);
+    if (d <= bestVD) {
+      bestVD = d;
+      bestV = {
+        x: p.x, y: p.y, vIdx: i, kind: 'vertex', perp: false,
+        label: vertexLabel(i), snapLabel: `Точка ${vertexLabel(i)}`,
+        ref: { kind: 'vertex', vIdx: i },
+      };
+    }
+  }
+  if (bestV) return bestV;
+
+  // 2) Виртуальные точки разбиения T₁, T₂...
+  let bestVP = null, bestVPD = 15;
+  (state.computed.virtPoints || []).forEach(vp => {
+    const d = distPx(vp.x, vp.y);
+    if (d <= bestVPD) {
+      bestVPD = d;
+      bestVP = {
+        x: vp.x, y: vp.y, vIdx: -1, vp, kind: 'virt', perp: false,
+        label: vp.label, snapLabel: `Точка ${vp.label}`,
+        ref: { kind: 'virt', x: vp.x, y: vp.y },
+      };
+    }
+  });
+  if (bestVP) return bestVP;
+
+  // 3) Перпендикуляр ⊥ к любой готовой стене (если выбрана стартовая точка)
+  if (anchorSnap) {
+    let bestPerp = null, bestPerpD = 18;
+    state.edges.forEach(([u, v], eIdx) => {
+      if (anchorSnap.vIdx >= 0 && (u === anchorSnap.vIdx || v === anchorSnap.vIdx)) return;
+      const a = state.points[u], b = state.points[v];
+      const pr = GEO.projectOntoLine(anchorSnap, a, b);
+      if (pr.t < 0.005 || pr.t > 0.995) return;
+      if (Math.hypot(pr.x - anchorSnap.x, pr.y - anchorSnap.y) < 0.02) return;
+      const d = distPx(pr.x, pr.y);
+      if (d <= bestPerpD) {
+        bestPerpD = d;
+        const wLbl = `${vertexLabel(Math.min(u, v))}${vertexLabel(Math.max(u, v))}`;
+        bestPerp = {
+          x: pr.x, y: pr.y, vIdx: -1, edgeIdx: eIdx, u, v, t: pr.t, kind: 'perp', perp: true,
+          wallP0: a, wallP1: b,
+          label: `⊥${wLbl}`, snapLabel: `⊥ на ${wLbl}`,
+          ref: { kind: 'edge', u, v, t: pr.t },
+        };
+      }
+    });
+    // Также проверяем ⊥ к внутренним основаниям (например, DG)
+    (state.computed.sections || []).forEach(sec => {
+      const mb = sec.manualBaseInfo;
+      if (!mb) return;
+      const pr = GEO.projectOntoLine(anchorSnap, mb.p1, mb.p2);
+      if (pr.t < 0.005 || pr.t > 0.995) return;
+      if (Math.hypot(pr.x - anchorSnap.x, pr.y - anchorSnap.y) < 0.02) return;
+      const d = distPx(pr.x, pr.y);
+      if (d <= bestPerpD) {
+        bestPerpD = d;
+        const m = /^pair_(\d+)_(\d+)$/.exec(mb.key);
+        bestPerp = {
+          x: pr.x, y: pr.y, vIdx: -1, baseKey: mb.key, t: pr.t, kind: 'perp', perp: true,
+          wallP0: mb.p1, wallP1: mb.p2,
+          label: `⊥${mb.baseName}`, snapLabel: `⊥ на ${mb.baseName}`,
+          ref: m ? { kind: 'base', u: Number(m[1]), v: Number(m[2]), t: pr.t } : { kind: 'virt', x: pr.x, y: pr.y },
+        };
+      }
+    });
+    if (bestPerp) return bestPerp;
+  }
+
+  // 4) Середина существующей стены
+  let bestMid = null, bestMidD = 14;
+  state.edges.forEach(([u, v], eIdx) => {
+    const a = state.points[u], b = state.points[v];
+    const mx = 0.5 * (a.x + b.x), my = 0.5 * (a.y + b.y);
+    const d = distPx(mx, my);
+    if (d <= bestMidD) {
+      bestMidD = d;
+      const wLbl = `${vertexLabel(Math.min(u, v))}${vertexLabel(Math.max(u, v))}`;
+      bestMid = {
+        x: mx, y: my, vIdx: -1, edgeIdx: eIdx, u, v, t: 0.5, kind: 'mid', perp: false,
+        wallP0: a, wallP1: b,
+        label: `сер.${wLbl}`, snapLabel: `Середина ${wLbl}`,
+        ref: { kind: 'edge', u, v, t: 0.5 },
+      };
+    }
+  });
+  if (bestMid) return bestMid;
+
+  // 5) Любая точка вдоль существующей стены
+  let bestEdge = null, bestEdgeD = 16;
+  state.edges.forEach(([u, v], eIdx) => {
+    const a = state.points[u], b = state.points[v];
+    const pr = GEO.projectOntoLine(rawWorld, a, b);
+    const tc = Math.max(0, Math.min(1, pr.t));
+    const px = a.x + (b.x - a.x) * tc, py = a.y + (b.y - a.y) * tc;
+    const d = distPx(px, py);
+    if (d <= bestEdgeD) {
+      bestEdgeD = d;
+      const wLbl = `${vertexLabel(Math.min(u, v))}${vertexLabel(Math.max(u, v))}`;
+      bestEdge = {
+        x: px, y: py, vIdx: -1, edgeIdx: eIdx, u, v, t: tc, kind: 'edge', perp: false,
+        wallP0: a, wallP1: b,
+        label: `на ${wLbl}`, snapLabel: `Линия ${wLbl}`,
+        ref: { kind: 'edge', u, v, t: tc },
+      };
+    }
+  });
+  if (bestEdge) return bestEdge;
+
+  // 6) Точка вдоль внутреннего основания (например, DG)
+  let bestBase = null, bestBaseD = 14;
+  (state.computed.sections || []).forEach(sec => {
+    const mb = sec.manualBaseInfo;
+    if (!mb) return;
+    const pr = GEO.projectOntoLine(rawWorld, mb.p1, mb.p2);
+    const tc = Math.max(0.02, Math.min(0.98, pr.t));
+    const px = mb.p1.x + (mb.p2.x - mb.p1.x) * tc, py = mb.p1.y + (mb.p2.y - mb.p1.y) * tc;
+    const d = distPx(px, py);
+    if (d <= bestBaseD) {
+      bestBaseD = d;
+      const m = /^pair_(\d+)_(\d+)$/.exec(mb.key);
+      bestBase = {
+        x: px, y: py, vIdx: -1, baseKey: mb.key, t: tc, kind: 'base', perp: false,
+        wallP0: mb.p1, wallP1: mb.p2,
+        label: `на ${mb.baseName}`, snapLabel: `Линия ${mb.baseName}`,
+        ref: m ? { kind: 'base', u: Number(m[1]), v: Number(m[2]), t: tc } : { kind: 'virt', x: px, y: py },
+      };
+    }
+  });
+  return bestBase;
 }

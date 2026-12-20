@@ -101,6 +101,27 @@ export function remapAllMeta(oldToNew) {
   });
   state.manualBases = nMB;
 
+  const remapRef = (ref) => {
+    if (!ref) return null;
+    if (ref.kind === 'vertex') {
+      const nv = oldToNew[ref.vIdx];
+      return (nv !== undefined && nv >= 0) ? { ...ref, vIdx: nv } : null;
+    }
+    if (ref.kind === 'edge' || ref.kind === 'base') {
+      const nu = oldToNew[ref.u], nv = oldToNew[ref.v];
+      if (nu === undefined || nv === undefined || nu < 0 || nv < 0 || nu === nv) return null;
+      return { ...ref, u: nu, v: nv };
+    }
+    return ref;
+  };
+  state.customMeasures = (state.customMeasures || [])
+    .map(cm => {
+      const r1 = remapRef(cm.ref1), r2 = remapRef(cm.ref2);
+      if (!r1 || !r2) return null;
+      return { ...cm, ref1: r1, ref2: r2 };
+    })
+    .filter(Boolean);
+
   const nLDM = {};
   Object.entries(state.loopDecompModes).forEach(([id, mode]) => {
     const parts = id.split('-').map(Number);

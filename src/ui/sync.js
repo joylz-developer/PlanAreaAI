@@ -36,7 +36,7 @@ export function syncToolbarUI() {
   el.angleStepSelect.value = String(state.angleStep);
   el.wasteSelect.value = String(state.wastePct);
 
-  el.canvasPane.classList.remove('mode-draw', 'mode-points', 'mode-connect', 'mode-trim', 'mode-edit', 'mode-pan');
+  el.canvasPane.classList.remove('mode-draw', 'mode-points', 'mode-connect', 'mode-measure', 'mode-trim', 'mode-edit', 'mode-pan');
   el.canvasPane.classList.add(state.panMode ? 'mode-pan' : `mode-${state.mode}`);
   el.btnPanMode.classList.toggle('ring-2', state.panMode);
   el.btnPanMode.classList.toggle('ring-sky-500', state.panMode);
@@ -49,6 +49,9 @@ export function syncToolbarUI() {
     connect: state.connectStartIdx >= 0
       ? `Выберите вторую точку для соединения с ${vertexLabel(state.connectStartIdx)}`
       : 'Выберите первую точку для соединения',
+    measure: state.measureStart
+      ? `От ${state.measureStart.label}: выберите вторую точку, середину, ⊥ или линию (Esc — сброс)`
+      : 'Режим «Замер»: наведите на точку, середину или стену и кликните, чтобы нанести замер',
     trim: 'Кликните по выступающему куску пересекающейся линии, чтобы обрезать',
     edit: 'Тяните точки · кликайте размеры · тяните рамкой (синяя/зелёная) · ПКМ — меню',
   };

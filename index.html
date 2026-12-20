@@ -44,6 +44,10 @@
         <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="5" cy="12" r="2.5"/><circle cx="19" cy="12" r="2.5"/><path d="M7.5 12h9" stroke-dasharray="2.5 2"/></svg>
         <span>Соединить</span>
       </button>
+      <button type="button" data-mode="measure" class="mode-btn px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors" title="Нанести дополнительный замер прямо на чертеже с привязкой к точкам и стенам">
+        <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="8.5" width="20" height="7" rx="1.5" transform="rotate(-45 12 12)"/><path d="M9.5 11.5l1.5 1.5M12.5 8.5l1.5 1.5M6.5 14.5l1.5 1.5"/></svg>
+        <span>Замер</span>
+      </button>
       <button type="button" data-mode="trim" class="mode-btn px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors">
         <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.8"/><circle cx="6" cy="18" r="2.8"/><path d="M8.1 8.1L20 20"/><path d="M20 4L8.1 15.9"/></svg>
         <span>Обрезать</span>
@@ -386,22 +390,19 @@
         <div id="fictEdgesList" class="space-y-1"></div>
       </section>
 
-      <!-- 2.5. Карточка дополнительных замеров (диагонали / расстояния между точками) -->
+      <!-- 2.5. Карточка дополнительных замеров (наносятся инструментом «Замер» на чертеже) -->
       <section class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 shadow-sm space-y-2.5">
         <div class="flex items-center justify-between gap-2">
           <h2 class="text-xs font-bold text-slate-900 dark:text-white">Дополнительные замеры</h2>
-          <span class="text-[10px] text-emerald-600 dark:text-emerald-400 font-medium">диагонали / опоры</span>
+          <span class="text-[10px] text-emerald-600 dark:text-emerald-400 font-medium">привязка к чертежу</span>
         </div>
         <p class="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-          Укажите реальный замер между любыми двумя точками чертежа — программа учтёт его в разбиении и расчётах, если это возможно.
+          Нанесите замер прямо на чертеже инструментом «Замер» в верхней панели (привязка к точкам, серединам, ⊥ и линиям).
         </p>
-        <div class="flex items-center gap-1.5">
-          <select id="extraPtASelect" class="w-14 px-1.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 cursor-pointer" title="Первая точка"></select>
-          <span class="text-slate-400 text-xs">–</span>
-          <select id="extraPtBSelect" class="w-14 px-1.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 cursor-pointer" title="Вторая точка"></select>
-          <input id="extraLenInput" type="text" inputmode="decimal" placeholder="Длина" class="flex-1 min-w-0 px-2 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-emerald-300 dark:border-emerald-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/40" />
-          <button type="button" id="btnExtraAdd" class="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shrink-0">Задать</button>
-        </div>
+        <button type="button" id="btnStartMeasureTool" class="w-full px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors">
+          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="8.5" width="20" height="7" rx="1.5" transform="rotate(-45 12 12)"/><path d="M9.5 11.5l1.5 1.5M12.5 8.5l1.5 1.5M6.5 14.5l1.5 1.5"/></svg>
+          <span>Нанести замер на чертеже</span>
+        </button>
         <div id="extraMeasuresList" class="space-y-1"></div>
       </section>
 

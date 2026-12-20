@@ -32,8 +32,8 @@ html.dark ::-webkit-scrollbar-thumb:hover { background: rgba(100, 116, 139, 0.9)
 /* Интерактивные элементы чертежа */
 .vertex-group { cursor: grab; }
 .vertex-group:active { cursor: grabbing; }
-.mode-draw .vertex-group, .mode-connect .vertex-group { cursor: crosshair; }
-.mode-points #planSvg, .mode-draw #planSvg { cursor: crosshair; }
+.mode-draw .vertex-group, .mode-connect .vertex-group, .mode-measure .vertex-group { cursor: crosshair; }
+.mode-points #planSvg, .mode-draw #planSvg, .mode-measure #planSvg { cursor: crosshair; }
 .mode-trim #planSvg { cursor: pointer; }
 .mode-pan #planSvg { cursor: grab; }
 .mode-pan #planSvg:active { cursor: grabbing; }

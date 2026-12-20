@@ -1,6 +1,6 @@
 import { applyTheme, fitView, pushHistory, restoreHistory, saveLocal } from '../core/history.js';
 import { computeModel, recalcAndRender } from '../core/model.js';
-import { getDraftTargetPoint } from '../core/snapping.js';
+import { getDraftTargetPoint, getMeasureSnapPoint } from '../core/snapping.js';
 import { deleteSelected, dissolveVertex, removeEdgeAt, splitEdgeAt } from '../core/topology.js';
 import { applyTrim, computeTrimHover } from '../core/trim.js';
 import { applyBrokenWallPlan, applyWallLengthChange } from '../core/wallEdit.js';
@@ -13,9 +13,9 @@ import { hideSectionTooltip } from '../render/tooltip.js';
 import { history, state } from '../state.js';
 import { openContextMenu } from './contextMenu.js';
 import { maState, openManualAnglesModal, renderManualAnglesTable, renderManualPreviewOnly, solveManualPolygon } from './manualAngles.js';
-import { closeBasePopover, closeWallPopover, syncWallDirButtons, updateBasePopoverPreview, updateWallPopoverPreview } from './popovers.js';
+import { closeBasePopover, closeWallPopover, openBasePopover, openWallPopover, syncWallDirButtons, updateBasePopoverPreview, updateWallPopoverPreview } from './popovers.js';
 import { commitTransformOp, startTransformOp, syncToolbarUI, updateSelectionBars } from './sync.js';
-import { fmtLen, fmtLenNum, getLocalScreen, parseUnitToMeters, screenToWorld, worldToScreen } from '../utils/format.js';
+import { fmtLen, getLocalScreen, parseUnitToMeters, screenToWorld, worldToScreen } from '../utils/format.js';
 import { clearAllLocks, isEdgeLocked, toggleEdgeLock } from '../utils/locks.js';
 import { edgePairKey, safeEvalMath, sanitizeCopyExpr, vertexLabel } from '../utils/math.js';
 import { findEdgeNearScreen, findVertexNearScreen, getEdgeDegree, isEdgeExists } from '../utils/svg.js';
@@ -48,6 +48,7 @@ export function bindEvents() {
       if (state.mode !== 'draw') state.activeVertexIdx = -1;
       else if (state.computed.loops.length > 0 && state.edges.length > 0) state.activeVertexIdx = -1;
       if (state.mode !== 'connect') state.connectStartIdx = -1;
+      if (state.mode !== 'measure') { state.measureStart = null; state.measureHover = null; }
       state.hoverTrimInfo = null;
       closeWallPopover();
       syncToolbarUI();
@@ -79,12 +80,15 @@ export function bindEvents() {
     state.lockedAngles.clear();
     state.fictEdges = {};
     state.manualBases = {};
+    state.customMeasures = [];
     state.loopDecompModes = {};
     state.loopHoleOverrides = {};
     state.selectedVertices.clear();
     state.selectedEdges.clear();
     state.activeVertexIdx = -1;
     state.connectStartIdx = -1;
+    state.measureStart = null;
+    state.measureHover = null;
     state.closureMeta = null;
     closeWallPopover();
     closeBasePopover();
@@ -102,11 +106,15 @@ export function bindEvents() {
     state.lockedAngles.clear();
     state.fictEdges = {};
     state.manualBases = {};
+    state.customMeasures = [];
     state.loopDecompModes = {};
     state.loopHoleOverrides = {};
     state.selectedVertices.clear();
     state.selectedEdges.clear();
     state.activeVertexIdx = -1;
+    state.connectStartIdx = -1;
+    state.measureStart = null;
+    state.measureHover = null;
     state.closureMeta = null;
     el.presetSelect.value = '';
     fitView();
@@ -202,29 +210,21 @@ export function bindEvents() {
   });
   el.fictLenInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); el.btnFictSet.click(); } });
 
-  // Дополнительные замеры (диагонали / расстояния между любыми двумя точками)
-  const syncExtraInputPlaceholder = () => {
-    const u = Number(el.extraPtASelect.value), v = Number(el.extraPtBSelect.value);
-    if (!Number.isInteger(u) || !Number.isInteger(v) || u === v || !state.points[u] || !state.points[v]) return;
-    const k = `pair_${Math.min(u, v)}_${Math.max(u, v)}`;
-    const cur = state.manualBases[k];
-    el.extraLenInput.value = fmtLenNum(Number.isFinite(cur) && cur > 0.001 ? cur : GEO.dist(state.points[u], state.points[v]));
-  };
-  el.extraPtASelect.addEventListener('change', syncExtraInputPlaceholder);
-  el.extraPtBSelect.addEventListener('change', syncExtraInputPlaceholder);
-  el.btnExtraAdd.addEventListener('click', () => {
-    const u = Number(el.extraPtASelect.value), v = Number(el.extraPtBSelect.value);
-    if (!Number.isInteger(u) || !Number.isInteger(v) || u === v || !state.points[u] || !state.points[v]) {
-      showToast('Выберите две разные точки чертежа'); return;
-    }
-    const valM = parseUnitToMeters(el.extraLenInput.value);
-    if (!Number.isFinite(valM) || valM <= 0.0005) { showToast('Введите корректную положительную длину'); return; }
-    const k = `pair_${Math.min(u, v)}_${Math.max(u, v)}`;
-    state.manualBases[k] = valM;
-    pushHistory(); recalcAndRender();
-    showToast(`✓ Доп. замер ${vertexLabel(Math.min(u, v))}${vertexLabel(Math.max(u, v))} = ${fmtLen(valM)} добавлен`);
-  });
-  el.extraLenInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); el.btnExtraAdd.click(); } });
+  // Запуск интерактивного инструмента «Замер» из карточки дополнительных замеров
+  if (el.btnStartMeasureTool) {
+    el.btnStartMeasureTool.addEventListener('click', () => {
+      state.mode = 'measure';
+      state.panMode = false;
+      state.activeVertexIdx = -1;
+      state.connectStartIdx = -1;
+      state.measureStart = null;
+      state.measureHover = null;
+      closeWallPopover();
+      syncToolbarUI();
+      renderAll();
+      showToast('Режим «Замер»: кликните по первой точке или линии');
+    });
+  }
 
   // Выделение AutoCAD: Stretch / Move / Dissolve / Delete
   el.btnStretchSel.addEventListener('click', () => startTransformOp('stretch'));
@@ -325,14 +325,35 @@ export function bindEvents() {
     if (!mb) return;
     const valM = parseUnitToMeters(el.bpInput.value);
     if (!Number.isFinite(valM) || valM <= 0.001) { showToast('Введите положительное значение'); return; }
-    state.manualBases[mb.key] = valM;
+    if (mb.kind === 'customMeasure') {
+      const id = mb.customId || `cm_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+      const existingIdx = state.customMeasures.findIndex(x => x.id === id);
+      const entry = {
+        id,
+        label: mb.baseName,
+        len: valM,
+        perp: !!mb.perp,
+        ref1: mb.ref1 || null,
+        ref2: mb.ref2 || null,
+        p1: { x: mb.p1.x, y: mb.p1.y },
+        p2: { x: mb.p2.x, y: mb.p2.y },
+      };
+      if (existingIdx >= 0) state.customMeasures[existingIdx] = entry;
+      else state.customMeasures.push(entry);
+    } else {
+      state.manualBases[mb.key] = valM;
+    }
     closeBasePopover(); pushHistory(); recalcAndRender();
     showToast(`✓ Замер ${mb.baseName} = ${fmtLen(valM)} применён`);
   });
   el.bpReset.addEventListener('click', () => {
     const mb = state.baseEditInfo;
     if (!mb) return;
-    delete state.manualBases[mb.key];
+    if (mb.kind === 'customMeasure') {
+      state.customMeasures = state.customMeasures.filter(x => x.id !== mb.customId);
+    } else {
+      delete state.manualBases[mb.key];
+    }
     closeBasePopover(); pushHistory(); recalcAndRender();
     showToast(`Замер ${mb.baseName} сброшен к расчётному`);
   });
@@ -484,6 +505,103 @@ export function bindEvents() {
       return;
     }
 
+    // Режим «Замер» (нанесение дополнительных замеров с привязкой к точкам и линиям)
+    if (state.mode === 'measure') {
+      const snap = getMeasureSnapPoint(local, mw, state.measureStart);
+      if (!snap) {
+        showToast('Наведите на точку, середину или линию существующего чертежа');
+        return;
+      }
+      if (!state.measureStart) {
+        state.measureStart = snap;
+        state.measureHover = snap;
+        syncToolbarUI();
+        renderWallsAndDraft();
+        return;
+      }
+      const start = state.measureStart;
+      const distM = GEO.dist(start, snap);
+      if (distM < 0.005) {
+        state.measureStart = null;
+        syncToolbarUI();
+        renderWallsAndDraft();
+        return;
+      }
+      const midScreen = worldToScreen(0.5 * (start.x + snap.x), 0.5 * (start.y + snap.y));
+      state.measureStart = null;
+      state.measureHover = null;
+      syncToolbarUI();
+
+      // 1) Две существующие вершины
+      if (start.vIdx >= 0 && snap.vIdx >= 0) {
+        const u = Math.min(start.vIdx, snap.vIdx), v = Math.max(start.vIdx, snap.vIdx);
+        const existingEdge = state.edges.findIndex(([a, b]) => Math.min(a, b) === u && Math.max(a, b) === v);
+        if (existingEdge >= 0) {
+          openWallPopover(existingEdge, midScreen);
+          renderAll();
+          return;
+        }
+        const key = `pair_${u}_${v}`;
+        const cur = state.manualBases[key];
+        const hasManual = Number.isFinite(cur) && cur > 0.001;
+        openBasePopover({
+          key, baseName: `${vertexLabel(u)}${vertexLabel(v)}`, kind: 'triDiag',
+          p1: state.points[u], p2: state.points[v],
+          geomLen: distM, derivedLen: distM,
+          hasManual, manualVal: hasManual ? cur : null,
+          effectiveLen: hasManual ? cur : distM,
+          method: hasManual ? 'manual' : 'needMeasure',
+        }, midScreen);
+        renderAll();
+        return;
+      }
+
+      // 2) Совпадение с существующим обязательным / расчётным сегментом (например, FT₁, DT₁, T₁E)
+      const ptMatch = (a, b) => Math.hypot(a.x - b.x, a.y - b.y) < 0.025;
+      const matchedReq = (state.computed.requiredSegs || []).find(seg =>
+        (ptMatch(start, seg.p1) && ptMatch(snap, seg.p2)) || (ptMatch(start, seg.p2) && ptMatch(snap, seg.p1))
+      );
+      if (matchedReq) {
+        openBasePopover(matchedReq, midScreen);
+        renderAll();
+        return;
+      }
+
+      // 3) Совпадение с внутренним основанием трапеции (например, DG)
+      const matchedBase = (state.computed.sections || []).map(s => s.manualBaseInfo).find(mb =>
+        mb && ((ptMatch(start, mb.p1) && ptMatch(snap, mb.p2)) || (ptMatch(start, mb.p2) && ptMatch(snap, mb.p1)))
+      );
+      if (matchedBase) {
+        openBasePopover(matchedBase, midScreen);
+        renderAll();
+        return;
+      }
+
+      // 4) Произвольный замер с привязкой к стене / перпендикуляру ⊥
+      const isPerp = !!(start.perp || snap.perp);
+      const label = snap.perp
+        ? `${start.label}→${snap.label}`
+        : (start.perp ? `${snap.label}→${start.label}` : `${start.label}–${snap.label}`);
+      openBasePopover({
+        key: `cm_${Date.now()}`,
+        baseName: label,
+        kind: 'customMeasure',
+        p1: { x: start.x, y: start.y },
+        p2: { x: snap.x, y: snap.y },
+        perp: isPerp,
+        ref1: start.ref,
+        ref2: snap.ref,
+        geomLen: distM,
+        derivedLen: distM,
+        hasManual: false,
+        manualVal: null,
+        effectiveLen: distM,
+        method: 'needMeasure',
+      }, midScreen);
+      renderAll();
+      return;
+    }
+
     // Режим «Редактор»
     const vHit = findVertexNearScreen(local.x, local.y, 13);
     if (vHit >= 0) {
@@ -614,6 +732,12 @@ export function bindEvents() {
       return;
     }
 
+    if (state.mode === 'measure') {
+      state.measureHover = getMeasureSnapPoint(local, mw, state.measureStart);
+      renderWallsAndDraft();
+      return;
+    }
+
     state.hoverEdgeIdx = findEdgeNearScreen(local.x, local.y, 11);
     state.hoverVertexIdx = findVertexNearScreen(local.x, local.y, 13);
     if (state.mode === 'points' || state.mode === 'connect') renderWallsAndDraft();
@@ -715,6 +839,8 @@ export function bindEvents() {
     if (e.key === 'Escape') {
       state.activeVertexIdx = -1;
       state.connectStartIdx = -1;
+      state.measureStart = null;
+      state.measureHover = null;
       state.draftLenStr = '';
       state.transformOp = null;
       state.lockedSectionIdx = -1;

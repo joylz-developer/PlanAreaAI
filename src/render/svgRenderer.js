@@ -1,5 +1,5 @@
 import { HOLE_COLOR, SECTION_PALETTE } from '../constants.js';
-import { getDraftTargetPoint } from '../core/snapping.js';
+import { getDraftTargetPoint, resolveMeasurePoint } from '../core/snapping.js';
 import { el } from '../dom.js';
 import { GEO } from '../geometry/core.js';
 import { syncFictCardSelection } from './sidebar.js';
@@ -417,6 +417,61 @@ export function renderWallsAndDraft() {
     }));
   }
 
+  // Превью и привязки инструмента «Замер»
+  if (state.mode === 'measure') {
+    const em = '#10b981';
+    const ms = state.measureStart;
+    const mh = state.mouseInside ? state.measureHover : null;
+    if (ms) {
+      const sa = worldToScreen(ms.x, ms.y);
+      el.layerWalls.appendChild(svgEl('circle', { cx: sa.x, cy: sa.y, r: 9, fill: 'none', stroke: em, 'stroke-width': 2, class: 'pulse-ring' }));
+      el.layerWalls.appendChild(svgEl('circle', { cx: sa.x, cy: sa.y, r: 5.5, fill: em, stroke: '#fff', 'stroke-width': 1.8 }));
+      if (mh && Math.hypot(mh.x - ms.x, mh.y - ms.y) > 0.005) {
+        const sb = worldToScreen(mh.x, mh.y);
+        el.layerWalls.appendChild(svgEl('line', {
+          x1: sa.x, y1: sa.y, x2: sb.x, y2: sb.y,
+          stroke: em, 'stroke-width': 2.4, 'stroke-dasharray': '6 4',
+        }));
+        const dM = GEO.dist(ms, mh);
+        appendPillLabel(el.layerWalls, 0.5 * (sa.x + sb.x), 0.5 * (sa.y + sb.y), `${mh.perp ? '⊥ ' : ''}${fmtLen(dM)}`, {
+          bg: dark ? '#064e3b' : '#d1fae5', stroke: em, color: dark ? '#a7f3d0' : '#065f46', fontSize: 10.5, h: 19,
+        });
+        if (mh.perp && mh.wallP0 && mh.wallP1) {
+          const c = sb;
+          const p1s = worldToScreen(ms.x, ms.y);
+          const p2s = worldToScreen(mh.wallP0.x, mh.wallP0.y);
+          const v1x = p1s.x - c.x, v1y = p1s.y - c.y, l1 = Math.hypot(v1x, v1y);
+          const v2x = p2s.x - c.x, v2y = p2s.y - c.y, l2 = Math.hypot(v2x, v2y);
+          if (l1 > 10 && l2 > 10) {
+            const sz = 10;
+            const u1x = (v1x / l1) * sz, u1y = (v1y / l1) * sz;
+            const u2x = (v2x / l2) * sz, u2y = (v2y / l2) * sz;
+            el.layerWalls.appendChild(svgEl('path', {
+              d: `M${c.x + u1x},${c.y + u1y} L${c.x + u1x + u2x},${c.y + u1y + u2y} L${c.x + u2x},${c.y + u2y}`,
+              fill: 'none', stroke: em, 'stroke-width': 1.8,
+            }));
+          }
+        }
+      }
+    }
+    if (mh) {
+      const sh = worldToScreen(mh.x, mh.y);
+      if (mh.kind === 'mid' || mh.kind === 'edge' || mh.kind === 'base' || mh.kind === 'virt') {
+        el.layerWalls.appendChild(svgEl('polygon', {
+          points: `${sh.x},${sh.y - 6.5} ${sh.x + 6.5},${sh.y} ${sh.x},${sh.y + 6.5} ${sh.x - 6.5},${sh.y}`,
+          fill: em, stroke: '#fff', 'stroke-width': 1.6,
+        }));
+      } else {
+        el.layerWalls.appendChild(svgEl('circle', { cx: sh.x, cy: sh.y, r: 6.5, fill: 'none', stroke: em, 'stroke-width': 2.2 }));
+      }
+      if (mh.snapLabel) {
+        appendPillLabel(el.layerWalls, sh.x, sh.y - 18, mh.snapLabel, {
+          bg: dark ? '#064e3b' : '#ecfdf5', stroke: em, color: dark ? '#a7f3d0' : '#065f46', fontSize: 10, h: 17,
+        });
+      }
+    }
+  }
+
   // Превью точки разбиения в режиме «Точки»
   if (state.mode === 'points' && state.mouseInside && state.hoverEdgeIdx >= 0) {
     const [u, v] = state.edges[state.hoverEdgeIdx];
@@ -447,7 +502,7 @@ export function renderWallsAndDraft() {
 export function renderInternalMeasures() {
   el.layerInternalMeasures.innerHTML = '';
   const dark = state.theme === 'dark';
-  const disablePtr = state.mode === 'trim' || state.mode === 'draw' || state.mode === 'points' || state.mode === 'connect';
+  const disablePtr = state.mode === 'trim' || state.mode === 'draw' || state.mode === 'points' || state.mode === 'connect' || state.mode === 'measure';
   const drawnKeys = new Set();
 
   // 1) Основания трапеций (например, GD)
@@ -583,6 +638,44 @@ export function renderInternalMeasures() {
           key: k, baseName, kind: 'triDiag', p1, p2,
           geomLen, derivedLen: geomLen, hasManual: true, manualVal: val,
           effectiveLen: val, method: 'manual',
+        }, getLocalScreen(e));
+      });
+    }
+    el.layerInternalMeasures.appendChild(g);
+  });
+
+  // 2.6) Пользовательские замеры с привязкой к линиям / перпендикулярам (state.customMeasures)
+  (state.customMeasures || []).forEach(cm => {
+    const p1 = resolveMeasurePoint(cm.ref1, cm.p1);
+    const p2 = resolveMeasurePoint(cm.ref2, cm.p2);
+    if (GEO.dist(p1, p2) < 0.005) return;
+    const a = worldToScreen(p1.x, p1.y), b = worldToScreen(p2.x, p2.y);
+    const col = dark ? '#34d399' : '#059669';
+    const g = svgEl('g', { class: 'internal-base-group', style: disablePtr ? 'pointer-events:none;' : '' });
+    g.appendChild(svgEl('line', { x1: a.x, y1: a.y, x2: b.x, y2: b.y, stroke: col, 'stroke-width': 1.8, 'stroke-dasharray': '5 4', opacity: 0.9 }));
+    g.appendChild(svgEl('circle', { cx: a.x, cy: a.y, r: 3.5, fill: col, stroke: '#fff', 'stroke-width': 1 }));
+    g.appendChild(svgEl('circle', { cx: b.x, cy: b.y, r: 3.5, fill: col, stroke: '#fff', 'stroke-width': 1 }));
+    const txt = `✓ ${cm.label}: ${fmtLen(cm.len)}`;
+    const mx = 0.5 * (a.x + b.x), my = 0.5 * (a.y + b.y);
+    const approxW = Math.max(66, txt.length * 6.2 + 14);
+    g.appendChild(svgEl('rect', {
+      x: mx - approxW / 2, y: my - 9.5, width: approxW, height: 19, rx: 9.5,
+      fill: dark ? '#064e3b' : '#d1fae5', stroke: col, 'stroke-width': 1.3, class: 'internal-base-pill',
+    }));
+    g.appendChild(svgEl('text', {
+      x: mx, y: my + 3.5, 'text-anchor': 'middle', fill: dark ? '#a7f3d0' : '#065f46',
+      'font-size': 10, 'font-weight': '600', 'font-family': 'JetBrains Mono, ui-monospace, monospace',
+    }, txt));
+    if (!disablePtr) {
+      g.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const geomLen = GEO.dist(p1, p2);
+        openBasePopover({
+          key: cm.id, baseName: cm.label, kind: 'customMeasure',
+          customId: cm.id, p1, p2, perp: !!cm.perp,
+          geomLen, derivedLen: geomLen,
+          hasManual: true, manualVal: cm.len, effectiveLen: cm.len, method: 'manual',
+          ref1: cm.ref1, ref2: cm.ref2,
         }, getLocalScreen(e));
       });
     }
