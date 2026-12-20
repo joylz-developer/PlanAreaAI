@@ -97,8 +97,11 @@ export function openBasePopover(mb, anchorScreen) {
     el.bpTitle.textContent = (mb.method === 'pythagoras' || mb.method === 'cosines')
       ? `Линия разбиения ${mb.baseName} (расчётная)`
       : `Линия разбиения ${mb.baseName} (обяз. замер)`;
+    const pendingNote = (mb.pendingDeps && mb.pendingDeps.length)
+      ? ` (уточнится после замера ${mb.pendingDeps.join(', ')})`
+      : '';
     el.bpSourceNote.textContent = (mb.method === 'pythagoras' || mb.method === 'cosines')
-      ? `Вычислено: ${mb.formulaSym} = ${fmtLen(mb.derivedLen)}. Если измерили рулеткой — введите ниже:`
+      ? `Вычислено: ${mb.formulaSym} = ${fmtLen(mb.derivedLen)}${pendingNote}. Если измерили рулеткой — введите ниже:`
       : `По координатам чертежа: ${fmtLen(mb.geomLen)}. Без этого замера нельзя посчитать все участки. Введите замер рулеткой:`;
   } else if (mb.kind === 'subWall') {
     el.bpTitle.textContent = `Отрезок стены ${mb.baseName}`;

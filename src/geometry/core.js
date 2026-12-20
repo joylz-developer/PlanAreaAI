@@ -530,7 +530,7 @@ export const GEO = {
         if (GEO.sameLine(w.p0, w.p1, pa, pb, 0.01)) return false;
         const wMin = isHoriz ? Math.min(w.p0.x, w.p1.x) : Math.min(w.p0.y, w.p1.y);
         const wMax = isHoriz ? Math.max(w.p0.x, w.p1.x) : Math.max(w.p0.y, w.p1.y);
-        return w.len >= geomLen + 0.005 && wMin <= minC + 0.01 && wMax >= maxC - 0.01;
+        return w.geomLen >= geomLen - 0.005 && wMin <= minC + 0.01 && wMax >= maxC - 0.01;
       }).sort((a, b) => a.len - b.len);
 
       for (const big of spanWalls) {
@@ -553,7 +553,9 @@ export const GEO = {
           const minus = [leftW, rightW].filter(Boolean);
           const val = big.len - minus.reduce((s, w) => s + w.len, 0);
           if (val > 0.002) {
-            const sym = `${big.label} − ${minus.map(w => w.label).join(' − ')}`;
+            const sym = minus.length > 0
+              ? `${big.label} − ${minus.map(w => w.label).join(' − ')}`
+              : big.label;
             return {
               kind: 'diff',
               len: val,
@@ -792,6 +794,63 @@ export const GEO = {
       if (!improved) break;
     }
 
+    // 3) Если гипотенуза / сторона прямоугольного треугольника зависит от известных стен и отрезков стен (subWall),
+    // её можно вычислить по т. Пифагора после замера катета — не требуем отдельного замера этой линии!
+    for (let pass = 0; pass < diagKeys.length + 1; pass++) {
+      let improved = false;
+      for (const dk of diagKeys) {
+        const si = segMap.get(dk);
+        if (si.hasManual || !si.needsMeasure) continue;
+        for (const sec of si.sections) {
+          if (sec.type !== 'triangle') continue;
+          const pts = sec.pts;
+          let eIdx = -1;
+          for (let i = 0; i < 3; i++) {
+            const pa = pts[i], pb = pts[(i + 1) % 3];
+            const k = makeSegKey(findOrCreateVirt(pa), findOrCreateVirt(pb));
+            if (k === dk) { eIdx = i; break; }
+          }
+          if (eIdx < 0) continue;
+          const opp = pts[(eIdx + 2) % 3];
+          const p1 = pts[eIdx], p2 = pts[(eIdx + 1) % 3];
+          const ang = angleAtPt(opp, p1, p2);
+          if (Math.abs(ang - 90) >= 0.8) continue;
+
+          const sideAvail = (a, b) => {
+            const mt = GEO.matchSegment(a, b, polyCtx);
+            if (mt.kind === 'wall' || mt.kind === 'diff') return { ok: true, pending: false, len: mt.len, name: mt.name, alt: [] };
+            const k = makeSegKey(findOrCreateVirt(a), findOrCreateVirt(b));
+            const o = segMap.get(k);
+            if (!o) return { ok: false };
+            if (o.hasManual || o.method === 'wallComplement' || o.method === 'pythagoras' || o.method === 'cosines') {
+              const pDeps = (o.pendingDeps && o.pendingDeps.length) ? o.pendingDeps : [];
+              return { ok: true, pending: pDeps.length > 0, len: o.effectiveLen, name: o.baseName, alt: [], deps: pDeps };
+            }
+            if (o.kind === 'subWall') {
+              const alt = o.complementaryNames || [];
+              return { ok: true, pending: true, len: o.effectiveLen, name: o.baseName, alt, deps: [alt.length ? `${o.baseName} (или ${alt.join(', ')})` : o.baseName] };
+            }
+            return { ok: false };
+          };
+
+          const s1 = sideAvail(opp, p1), s2 = sideAvail(opp, p2);
+          if (s1.ok && s2.ok) {
+            const deps = Array.from(new Set([...(s1.deps || []), ...(s2.deps || [])]));
+            si.method = 'pythagoras';
+            si.needsMeasure = false;
+            si.pendingDeps = deps;
+            si.formulaSym = `√(${s1.name}² + ${s2.name}²)`;
+            si.formulaSub = deps.length > 0
+              ? `√(${s1.name}² + ${s2.name}²) ≈ ${GEO.fmtDisp(si.effectiveLen, 3)} м (после замера ${deps.join(', ')})`
+              : `√(${GEO.fmtDisp(s1.len, 3)}² + ${GEO.fmtDisp(s2.len, 3)}²) = ${GEO.fmtDisp(si.effectiveLen, 3)} м`;
+            improved = true;
+            break;
+          }
+        }
+      }
+      if (!improved) break;
+    }
+
     return { segMap, virtPoints };
   },
   // Обогащает участок точными формулами и этапами вычисления из входных данных
@@ -845,7 +904,11 @@ export const GEO = {
       }
       if (si.hasManual) return 'ручной замер';
       if (si.method === 'wallComplement') return `вычислено: ${si.derivedSym || si.formulaSym}`;
-      if (si.method === 'pythagoras') return 'обяз. расч., т. Пифагора';
+      if (si.method === 'pythagoras') {
+        return si.pendingDeps && si.pendingDeps.length
+          ? `вычисл. по т. Пифагора: ${si.formulaSym}`
+          : 'обяз. расч., т. Пифагора';
+      }
       if (si.kind === 'subWall') {
         const alt = si.complementaryNames.length > 0 ? ` или ${si.complementaryNames.join(', ')}` : '';
         return `часть стены ${si.parentWallLabel} — обяз. замер${alt}`;
