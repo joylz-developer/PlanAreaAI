@@ -6,6 +6,20 @@ import { closeBasePopover, closeWallPopover } from '../ui/popovers.js';
 import { getSvgSize } from '../utils/format.js';
 
 // ==================== ИСТОРИЯ И LOCALSTORAGE ====================
+// Сбрасывает дополнительные замеры (manualBases и customMeasures) после изменения геометрии,
+// чтобы устаревшие замеры не искажали расчёт площади.
+export function clearExtraMeasuresOnGeometryChange() {
+  const hadMB = Object.keys(state.manualBases || {}).length > 0;
+  const hadCM = Array.isArray(state.customMeasures) && state.customMeasures.length > 0;
+  if (!hadMB && !hadCM) return false;
+  state.manualBases = {};
+  state.customMeasures = [];
+  state.measureStart = null;
+  state.measureHover = null;
+  closeBasePopover();
+  return true;
+}
+
 export function snapshotState() {
   return JSON.stringify({
     points: state.points.map(p => ({ x: p.x, y: p.y })),

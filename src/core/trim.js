@@ -1,4 +1,4 @@
-import { pushHistory } from './history.js';
+import { clearExtraMeasuresOnGeometryChange, pushHistory } from './history.js';
 import { recalcAndRender } from './model.js';
 import { removeEdgeAt } from './topology.js';
 import { GEO } from '../geometry/core.js';
@@ -94,7 +94,10 @@ export function applyTrim(info) {
   state.edges = nextEdges.filter(([a, b]) => a !== b);
   state.hoverTrimInfo = null;
   state.closureMeta = null;
+  const cleared = clearExtraMeasuresOnGeometryChange();
   pushHistory();
   recalcAndRender();
-  showToast('✂ Линия обрезана, создана общая точка пересечения');
+  showToast(cleared
+    ? '✂ Линия обрезана (доп. замеры сброшены)'
+    : '✂ Линия обрезана, создана общая точка пересечения');
 }

@@ -1,4 +1,4 @@
-import { pushHistory } from '../core/history.js';
+import { clearExtraMeasuresOnGeometryChange, pushHistory } from '../core/history.js';
 import { recalcAndRender } from '../core/model.js';
 import { el } from '../dom.js';
 import { renderWallsAndDraft } from '../render/svgRenderer.js';
@@ -119,8 +119,11 @@ export function commitTransformOp() {
   if (Math.hypot(dx, dy) > 1e-6) {
     state.points = basePoints.map((p, i) => origVerts.has(i) ? { x: p.x + dx, y: p.y + dy } : p);
     state.closureMeta = null;
+    const isRigidMoveAll = kind === 'move' && origVerts.size === state.points.length;
+    const cleared = isRigidMoveAll ? false : clearExtraMeasuresOnGeometryChange();
     pushHistory();
-    showToast(kind === 'stretch' ? `↔ Растянуто на (${fmtLen(dx)}; ${fmtLen(dy)})` : `✥ Перемещено на (${fmtLen(dx)}; ${fmtLen(dy)})`);
+    const baseMsg = kind === 'stretch' ? `↔ Растянуто на (${fmtLen(dx)}; ${fmtLen(dy)})` : `✥ Перемещено на (${fmtLen(dx)}; ${fmtLen(dy)})`;
+    showToast(cleared ? `${baseMsg} · доп. замеры сброшены` : baseMsg);
   }
   state.transformOp = null;
   recalcAndRender();

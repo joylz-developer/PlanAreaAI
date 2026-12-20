@@ -1,4 +1,4 @@
-import { pushHistory } from './history.js';
+import { clearExtraMeasuresOnGeometryChange, pushHistory } from './history.js';
 import { recalcAndRender } from './model.js';
 import { GEO } from '../geometry/core.js';
 import { state } from '../state.js';
@@ -150,18 +150,24 @@ export function applyBrokenWallPlan(plan) {
   if (wasLocked) state.lockedEdges.add(edgePairKey(newU, newV));
 
   state.closureMeta = null;
+  const cleared = clearExtraMeasuresOnGeometryChange();
   closeWallPopover();
   pushHistory();
   recalcAndRender();
-  showToast('⚠ Контур разорван по вашему выбору (фиктивные размеры сохранены)');
+  showToast(cleared
+    ? '⚠ Контур разорван (доп. замеры сброшены)'
+    : '⚠ Контур разорван по вашему выбору (фиктивные размеры сохранены)');
 }
 
 export function applyWallLengthChange(plan) {
   if (!plan) return;
   state.points = plan.newPoints;
   state.closureMeta = null;
+  const cleared = clearExtraMeasuresOnGeometryChange();
   closeWallPopover();
   pushHistory();
   recalcAndRender();
-  showToast(`Стена ${vertexLabel(plan.u)}–${vertexLabel(plan.v)}: ${fmtLen(plan.newLen)}`);
+  showToast(cleared
+    ? `Стена ${vertexLabel(plan.u)}–${vertexLabel(plan.v)}: ${fmtLen(plan.newLen)} · доп. замеры сброшены`
+    : `Стена ${vertexLabel(plan.u)}–${vertexLabel(plan.v)}: ${fmtLen(plan.newLen)}`);
 }

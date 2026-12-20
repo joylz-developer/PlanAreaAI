@@ -1,4 +1,4 @@
-import { pushHistory } from './history.js';
+import { clearExtraMeasuresOnGeometryChange, pushHistory } from './history.js';
 import { recalcAndRender } from './model.js';
 import { state } from '../state.js';
 import { closeWallPopover } from '../ui/popovers.js';
@@ -12,6 +12,7 @@ export function removeEdgeAt(edgeIdx) {
   state.lockedEdges.delete(edgePairKey(u, v));
   state.edges.splice(edgeIdx, 1);
   state.closureMeta = null;
+  clearExtraMeasuresOnGeometryChange();
   state.lockedSectionIdx = -1;
   state.hoverSectionIdx = -1;
   state.selectedEdges.delete(edgeIdx);
@@ -25,6 +26,7 @@ export function splitEdgeAt(edgeIdx, pt) {
   state.lockedEdges.delete(edgePairKey(u, v));
   state.edges.splice(edgeIdx, 1, [u, newIdx], [newIdx, v]);
   state.closureMeta = null;
+  clearExtraMeasuresOnGeometryChange();
   return newIdx;
 }
 
@@ -67,9 +69,12 @@ export function dissolveVertex(vIdx) {
   state.activeVertexIdx = -1;
   state.connectStartIdx = -1;
   state.closureMeta = null;
+  const cleared = clearExtraMeasuresOnGeometryChange();
   pushHistory();
   recalcAndRender();
-  showToast(`⇄ Точка ${vertexLabel(vIdx)} растворена — линии объединены`);
+  showToast(cleared
+    ? `⇄ Точка ${vertexLabel(vIdx)} растворена (доп. замеры сброшены)`
+    : `⇄ Точка ${vertexLabel(vIdx)} растворена — линии объединены`);
   return true;
 }
 
@@ -170,9 +175,12 @@ export function deleteVertex(vIdx) {
   state.activeVertexIdx = -1;
   state.connectStartIdx = -1;
   state.closureMeta = null;
+  const cleared = clearExtraMeasuresOnGeometryChange();
   pushHistory();
   recalcAndRender();
-  showToast(`Точка ${vertexLabel(vIdx)} удалена`);
+  showToast(cleared
+    ? `Точка ${vertexLabel(vIdx)} удалена (доп. замеры сброшены)`
+    : `Точка ${vertexLabel(vIdx)} удалена`);
 }
 
 export function deleteSelected() {
@@ -199,8 +207,11 @@ export function deleteSelected() {
   state.activeVertexIdx = -1;
   state.connectStartIdx = -1;
   state.closureMeta = null;
+  const cleared = clearExtraMeasuresOnGeometryChange();
   closeWallPopover();
   pushHistory();
   recalcAndRender();
-  showToast('Выделенные элементы удалены');
+  showToast(cleared
+    ? 'Выделенные элементы удалены (доп. замеры сброшены)'
+    : 'Выделенные элементы удалены');
 }

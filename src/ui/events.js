@@ -1,4 +1,4 @@
-import { applyTheme, fitView, pushHistory, restoreHistory, saveLocal } from '../core/history.js';
+import { applyTheme, clearExtraMeasuresOnGeometryChange, fitView, pushHistory, restoreHistory, saveLocal } from '../core/history.js';
 import { computeModel, recalcAndRender } from '../core/model.js';
 import { getDraftTargetPoint, getMeasureSnapPoint } from '../core/snapping.js';
 import { deleteSelected, dissolveVertex, removeEdgeAt, splitEdgeAt } from '../core/topology.js';
@@ -24,6 +24,7 @@ import { copyText, showToast } from '../utils/ui.js';
 let isDraggingVertex = false;
 let dragVertexIdx = -1;
 let dragMoved = false;
+let dragClearedMeasures = false;
 let isPanning = false;
 let panStart = { x: 0, y: 0, cx: 0, cy: 0 };
 let rmbDownPos = null;
@@ -383,6 +384,9 @@ export function bindEvents() {
     state.lockedAngles.clear();
     state.fictEdges = {};
     state.manualBases = {};
+    state.customMeasures = [];
+    state.measureStart = null;
+    state.measureHover = null;
     const methodNames = { bowditch: 'Баудича', closeLast: 'Замыкание последней', open: 'Разрыв' };
     state.closureMeta = { linErr: res.linErr, angErr: res.angErr, methodName: methodNames[res.method] };
     el.manualAnglesModal.classList.add('hidden');
@@ -500,8 +504,11 @@ export function bindEvents() {
         if (!isEdgeExists(state.connectStartIdx, vIdx)) {
           state.edges.push([state.connectStartIdx, vIdx]);
           state.closureMeta = null;
+          const cleared = clearExtraMeasuresOnGeometryChange();
           pushHistory();
-          showToast(`Соединено: ${vertexLabel(state.connectStartIdx)}–${vertexLabel(vIdx)}`);
+          showToast(cleared
+            ? `Соединено: ${vertexLabel(state.connectStartIdx)}–${vertexLabel(vIdx)} · доп. замеры сброшены`
+            : `Соединено: ${vertexLabel(state.connectStartIdx)}–${vertexLabel(vIdx)}`);
         }
         state.connectStartIdx = -1;
         recalcAndRender();
@@ -618,6 +625,7 @@ export function bindEvents() {
       isDraggingVertex = true;
       dragVertexIdx = vHit;
       dragMoved = false;
+      dragClearedMeasures = false;
       el.planSvg.setPointerCapture(e.pointerId);
       return;
     }
@@ -708,8 +716,11 @@ export function bindEvents() {
           nx = best.x; ny = best.y;
         } else return;
       }
+      const prevPt = state.points[dragVertexIdx];
+      const movedActually = prevPt && Math.hypot(nx - prevPt.x, ny - prevPt.y) > 1e-5;
       state.points[dragVertexIdx] = { x: nx, y: ny };
       state.closureMeta = null;
+      if (movedActually && clearExtraMeasuresOnGeometryChange()) dragClearedMeasures = true;
       recalcAndRender();
       return;
     }
@@ -763,7 +774,9 @@ export function bindEvents() {
       isDraggingVertex = false;
       dragVertexIdx = -1;
       if (dragMoved) pushHistory();
+      if (dragClearedMeasures) showToast('Доп. замеры удалены — геометрия изменена');
       dragMoved = false;
+      dragClearedMeasures = false;
     }
     if (state.selBox) {
       const { startScreen, currScreen } = state.selBox;
@@ -924,6 +937,7 @@ function placeDraftSegmentTo(tgt) {
   state.draftLenStr = '';
   el.liveLengthInput.value = '';
   state.closureMeta = null;
+  const cleared = clearExtraMeasuresOnGeometryChange();
   const nextComp = computeModel();
   if (closedNow && nextComp.loops.length > prevLoopsCount) {
     state.activeVertexIdx = -1;
@@ -931,10 +945,11 @@ function placeDraftSegmentTo(tgt) {
     if (nextComp.holesArea > prevHolesArea + 0.0005) {
       showToast(`− Вырез замкнут и вычтен (${GEO.fmtDisp(nextComp.holesArea - prevHolesArea, 3)} м²)`);
     } else {
-      showToast('Контур замкнут — площадь рассчитана');
+      showToast(cleared ? 'Контур замкнут (доп. замеры сброшены)' : 'Контур замкнут — площадь рассчитана');
     }
   } else {
     state.activeVertexIdx = targetIdx;
     pushHistory(); recalcAndRender();
+    if (cleared) showToast('Доп. замеры удалены — геометрия изменена');
   }
 }
