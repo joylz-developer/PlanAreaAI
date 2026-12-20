@@ -49,6 +49,7 @@ export function bindEvents() {
       else if (state.computed.loops.length > 0 && state.edges.length > 0) state.activeVertexIdx = -1;
       if (state.mode !== 'connect') state.connectStartIdx = -1;
       if (state.mode !== 'measure') { state.measureStart = null; state.measureHover = null; }
+      else { state.hoverSectionIdx = -1; state.lockedSectionIdx = -1; hideSectionTooltip(); }
       state.hoverTrimInfo = null;
       closeWallPopover();
       syncToolbarUI();
@@ -219,6 +220,9 @@ export function bindEvents() {
       state.connectStartIdx = -1;
       state.measureStart = null;
       state.measureHover = null;
+      state.hoverSectionIdx = -1;
+      state.lockedSectionIdx = -1;
+      hideSectionTooltip();
       closeWallPopover();
       syncToolbarUI();
       renderAll();

@@ -59,7 +59,7 @@ export function renderSections() {
   el.layerSections.innerHTML = '';
   el.layerSectionLabels.innerHTML = '';
   const dark = state.theme === 'dark';
-  const disablePtr = state.mode === 'trim' || state.mode === 'draw' || state.mode === 'points' || state.mode === 'connect';
+  const disablePtr = state.mode === 'trim' || state.mode === 'draw' || state.mode === 'points' || state.mode === 'connect' || state.mode === 'measure';
   const placedLabels = [];
 
   state.computed.sections.forEach((sec, idx) => {
@@ -703,7 +703,7 @@ export function renderAngles() {
   el.layerAngles.innerHTML = '';
   if (!state.showAngles) return;
   const dark = state.theme === 'dark';
-  const disablePtr = state.mode === 'trim' || state.mode === 'draw' || state.mode === 'points';
+  const disablePtr = state.mode === 'trim' || state.mode === 'draw' || state.mode === 'points' || state.mode === 'measure';
 
   state.computed.loops.forEach(loop => {
     const pts = loop.pts;
@@ -792,7 +792,7 @@ export function renderWallLabels() {
   el.layerWallLabels.innerHTML = '';
   if (!state.showLabels) return;
   const dark = state.theme === 'dark';
-  const disablePtr = state.mode === 'trim';
+  const disablePtr = state.mode === 'trim' || state.mode === 'measure';
 
   state.edges.forEach(([u, v], i) => {
     const a = worldToScreen(state.points[u].x, state.points[u].y);

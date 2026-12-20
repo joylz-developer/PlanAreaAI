@@ -5,6 +5,7 @@ import { state } from '../state.js';
 
 // ==================== ТУЛТИП ФОРМУЛЫ УЧАСТКА ====================
 export function showSectionTooltip(idx, e) {
+  if (state.mode === 'measure') { hideSectionTooltip(); return; }
   const sec = state.computed.sections[idx];
   if (!sec) return;
   const pal = sec.effectiveHole ? HOLE_COLOR : SECTION_PALETTE[idx % SECTION_PALETTE.length];

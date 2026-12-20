@@ -247,11 +247,19 @@ export function getMeasureSnapPoint(localScreen, rawWorld, anchorSnap = null) {
       if (d <= bestPerpD) {
         bestPerpD = d;
         const m = /^pair_(\d+)_(\d+)$/.exec(mb.key);
+        let ref = { kind: 'virt', x: pr.x, y: pr.y };
+        if (m) {
+          const u = Number(m[1]), v = Number(m[2]);
+          if (state.points[u] && state.points[v]) {
+            const refT = Math.max(0, Math.min(1, GEO.projectOntoLine({ x: pr.x, y: pr.y }, state.points[u], state.points[v]).t));
+            ref = { kind: 'base', u, v, t: refT };
+          }
+        }
         bestPerp = {
           x: pr.x, y: pr.y, vIdx: -1, baseKey: mb.key, t: pr.t, kind: 'perp', perp: true,
           wallP0: mb.p1, wallP1: mb.p2,
           label: `⊥${mb.baseName}`, snapLabel: `⊥ на ${mb.baseName}`,
-          ref: m ? { kind: 'base', u: Number(m[1]), v: Number(m[2]), t: pr.t } : { kind: 'virt', x: pr.x, y: pr.y },
+          ref,
         };
       }
     });
@@ -310,11 +318,19 @@ export function getMeasureSnapPoint(localScreen, rawWorld, anchorSnap = null) {
     if (d <= bestBaseD) {
       bestBaseD = d;
       const m = /^pair_(\d+)_(\d+)$/.exec(mb.key);
+      let ref = { kind: 'virt', x: px, y: py };
+      if (m) {
+        const u = Number(m[1]), v = Number(m[2]);
+        if (state.points[u] && state.points[v]) {
+          const refT = Math.max(0, Math.min(1, GEO.projectOntoLine({ x: px, y: py }, state.points[u], state.points[v]).t));
+          ref = { kind: 'base', u, v, t: refT };
+        }
+      }
       bestBase = {
         x: px, y: py, vIdx: -1, baseKey: mb.key, t: tc, kind: 'base', perp: false,
         wallP0: mb.p1, wallP1: mb.p2,
         label: `на ${mb.baseName}`, snapLabel: `Линия ${mb.baseName}`,
-        ref: m ? { kind: 'base', u: Number(m[1]), v: Number(m[2]), t: tc } : { kind: 'virt', x: px, y: py },
+        ref,
       };
     }
   });
