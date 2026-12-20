@@ -346,11 +346,13 @@ export function renderExtraMeasuresCard() {
 
   // Какие ключи реально участвуют в текущем разбиении и формулах
   const usedKeys = new Set();
+  const usedCustomIds = new Set();
   state.computed.sections.forEach(sec => {
     if (sec.manualBaseInfo && sec.manualBaseInfo.hasManual) usedKeys.add(sec.manualBaseInfo.key);
     (sec.internalDiagInfos || []).forEach(si => {
       if (si && si.hasManual) usedKeys.add(si.key);
     });
+    (sec.usedCustomMeasureIds || []).forEach(id => usedCustomIds.add(id));
   });
 
   const baseEntries = Object.entries(state.manualBases || {}).filter(([, val]) => Number.isFinite(val) && val > 0.001);
@@ -407,6 +409,7 @@ export function renderExtraMeasuresCard() {
     const p1 = resolveMeasurePoint(cm.ref1, cm.p1);
     const p2 = resolveMeasurePoint(cm.ref2, cm.p2);
     const geomL = GEO.dist(p1, p2);
+    const isUsed = usedCustomIds.has(cm.id);
     const diffMm = Math.round((cm.len - geomL) * 1000);
     const diffHint = Math.abs(diffMm) >= 2 ? ` (${diffMm > 0 ? '+' : ''}${diffMm} мм)` : '';
     const row = document.createElement('div');
@@ -414,7 +417,7 @@ export function renderExtraMeasuresCard() {
     row.innerHTML = `
       <button type="button" data-cm-edit="${cm.id}" class="flex items-center gap-1.5 min-w-0 text-left hover:underline">
         <span class="font-mono font-semibold text-emerald-800 dark:text-emerald-200 truncate">✓ ${cm.label}: ${fmtLen(cm.len)}</span>
-        <span class="text-[10px] px-1.5 py-0.5 rounded-full shrink-0 bg-slate-200/80 dark:bg-slate-800 text-slate-500 dark:text-slate-400">доп.</span>
+        <span class="text-[10px] px-1.5 py-0.5 rounded-full shrink-0 ${isUsed ? 'bg-emerald-200/80 dark:bg-emerald-900/70 text-emerald-900 dark:text-emerald-200' : 'bg-slate-200/80 dark:bg-slate-800 text-slate-500 dark:text-slate-400'}">${isUsed ? 'в расчёте' : 'доп.'}</span>
         ${diffHint ? `<span class="text-[10px] text-slate-400 hidden sm:inline shrink-0">${diffHint}</span>` : ''}
       </button>
       <button type="button" data-cm-del="${cm.id}" class="text-slate-400 hover:text-rose-500 px-1 shrink-0" title="Удалить замер">✕</button>

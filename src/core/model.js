@@ -1,4 +1,5 @@
 import { GEO } from '../geometry/core.js';
+import { resolveMeasurePoint } from './snapping.js';
 import { renderSidebar } from '../render/sidebar.js';
 import { renderAll } from '../render/svgRenderer.js';
 import { state } from '../state.js';
@@ -7,8 +8,16 @@ import { getEffectiveEdgeLength } from '../utils/locks.js';
 import { edgePairKey } from '../utils/math.js';
 
 // ==================== ВЫЧИСЛЕНИЕ ВСЕЙ МОДЕЛИ ====================
-export function computeModel(mbOverride = null) {
+export function computeModel(mbOverride = null, cmOverride = null) {
   const mbLookup = mbOverride || state.manualBases;
+  const cmRaw = cmOverride || state.customMeasures || [];
+  const resolvedCustom = cmRaw
+    .filter(cm => cm && Number.isFinite(cm.len) && cm.len > 0.001)
+    .map(cm => ({
+      ...cm,
+      p1: resolveMeasurePoint(cm.ref1, cm.p1),
+      p2: resolveMeasurePoint(cm.ref2, cm.p2),
+    }));
   const loopsRaw = GEO.findClosedLoops(state.points, state.edges);
   const selfHits = GEO.findEdgeSelfIntersections(state.points, state.edges);
 
@@ -35,7 +44,7 @@ export function computeModel(mbOverride = null) {
       segCtx.segMap.forEach(si => requiredSegs.push({ ...si, loopIdx: li, loopId: loop.id }));
 
       const enrichedSecs = rawSecs.map(rs => {
-        const en = GEO.enrichSectionWithInputs(rs, polyCtx, lMode, segCtx, mbLookup);
+        const en = GEO.enrichSectionWithInputs(rs, polyCtx, lMode, segCtx, mbLookup, resolvedCustom);
         const sign = effectiveHole ? -1 : 1;
         let dispSigned = en.displayArea;
         if (en.type === 'gauss') {

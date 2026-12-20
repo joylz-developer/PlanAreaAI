@@ -148,8 +148,20 @@ export function updateBasePopoverPreview() {
     el.bpPreview.textContent = `Совпадает с расчётным (${fmtLen(refLen)}) — формула не изменится.`;
     return;
   }
-  const testMB = { ...state.manualBases, [mb.key]: valM };
-  const sim = computeModel(testMB);
+  let sim;
+  if (mb.kind === 'customMeasure') {
+    const id = mb.customId || mb.key;
+    const entry = {
+      id, label: mb.baseName, len: valM, perp: !!mb.perp,
+      ref1: mb.ref1 || null, ref2: mb.ref2 || null,
+      p1: { x: mb.p1.x, y: mb.p1.y }, p2: { x: mb.p2.x, y: mb.p2.y },
+    };
+    const nextCM = (state.customMeasures || []).filter(x => x.id !== id).concat(entry);
+    sim = computeModel(state.manualBases, nextCM);
+  } else {
+    const testMB = { ...state.manualBases, [mb.key]: valM };
+    sim = computeModel(testMB);
+  }
   const diff = sim.totalArea - state.computed.totalArea;
   el.bpPreview.innerHTML = `<b>Живой пересчёт площади:</b><br>${GEO.fmtDisp(state.computed.totalArea, 3)} → <b>${GEO.fmtDisp(sim.totalArea, 3)} м²</b> (${diff >= 0 ? '+' : '−'}${GEO.fmtDisp(Math.abs(diff), 3)} м²)`;
 }

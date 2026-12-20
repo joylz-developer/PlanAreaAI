@@ -1005,10 +1005,48 @@ export const GEO = {
     return { segMap, virtPoints };
   },
   // Обогащает участок точными формулами и этапами вычисления из входных данных
-  enrichSectionWithInputs(sec, polyCtx, decompMode, segCtx, mbLookup) {
+  enrichSectionWithInputs(sec, polyCtx, decompMode, segCtx, mbLookup, customMeasures = []) {
     const steps = [];
     const helpers = [];
     const sectionSegInfos = [];
+    const cmList = Array.isArray(customMeasures) ? customMeasures.filter(cm => cm && cm.p1 && cm.p2 && Number.isFinite(cm.len) && cm.len > 0.001) : [];
+
+    const ptOnSeg = (pt, a, b, tol = 0.03) => {
+      const len = GEO.dist(a, b);
+      if (len < 1e-6) return false;
+      const pr = GEO.projectOntoLine(pt, a, b);
+      return pr.dist <= tol && pr.t >= -0.02 && pr.t <= 1.02;
+    };
+    const isPerpToSeg = (p, q, a, b) => {
+      const dl = GEO.dist(p, q), sl = GEO.dist(a, b);
+      if (dl < 0.005 || sl < 0.005) return false;
+      const dot = Math.abs(((q.x - p.x) * (b.x - a.x) + (q.y - p.y) * (b.y - a.y)) / (dl * sl));
+      return dot < 0.035; // ≈ 2°
+    };
+    const findCustomHeight = (baseA, baseB, topA, topB) => {
+      for (const cm of cmList) {
+        if (!isPerpToSeg(cm.p1, cm.p2, baseA, baseB)) continue;
+        if (ptOnSeg(cm.p1, baseA, baseB) && ptOnSeg(cm.p2, topA, topB)) {
+          return { cm, foot: cm.p1, top: cm.p2 };
+        }
+        if (ptOnSeg(cm.p2, baseA, baseB) && ptOnSeg(cm.p1, topA, topB)) {
+          return { cm, foot: cm.p2, top: cm.p1 };
+        }
+      }
+      return null;
+    };
+    const findCustomAltitude = (apex, baseA, baseB) => {
+      for (const cm of cmList) {
+        if (!isPerpToSeg(cm.p1, cm.p2, baseA, baseB)) continue;
+        if (GEO.dist(cm.p1, apex) < 0.03 && ptOnSeg(cm.p2, baseA, baseB)) {
+          return { cm, foot: cm.p2, top: apex };
+        }
+        if (GEO.dist(cm.p2, apex) < 0.03 && ptOnSeg(cm.p1, baseA, baseB)) {
+          return { cm, foot: cm.p1, top: apex };
+        }
+      }
+      return null;
+    };
 
     // Подбирает минимальное число знаков, чтобы формула давала точную площадь (приоритет 3 знака = 1 мм)
     const pickVerified = (builder, targetArea) => {
@@ -1133,7 +1171,30 @@ export const GEO = {
       let hExprSym = '', hExprDisp = '', hExprCopy = '';
       let geomInvalid = false;
 
+      const customH = findCustomHeight(bl, br, tl, tr);
+
       if (sec.type === 'parallelogram') {
+        if (customH) {
+          h = customH.cm.len;
+          const areaP = a * h;
+          const built = pickVerified((d) => ({
+            sym: 'S = a · h',
+            copyExpr: `${GEO.fmtSmart(a, d)} * ${GEO.fmtSmart(h, d)}`,
+            subBody: `${GEO.fmtDisp(a, d)} · ${GEO.fmtDisp(h, d)}`,
+          }), areaP);
+          steps.push(`a = ${botName} = ${GEO.fmtDisp(a, built.usedDec)} м (${hasManualBase ? 'ручной замер' : describeSeg(eBot)})`);
+          steps.push(`h = ${GEO.fmtDisp(h, built.usedDec)} м (доп. замер: ${customH.cm.label})`);
+          helpers.push({ type: 'rightAngle', at: customH.foot, p1: customH.top, p2: GEO.dist(customH.foot, br) >= GEO.dist(customH.foot, bl) ? br : bl });
+          const finalEval = Math.abs(built.evalArea - areaP) > 0.0005 ? built.evalArea : areaP;
+          return {
+            ...sec, area: areaP, displayArea: areaP,
+            hasFict: eBot.isFict, hasManualBase: true,
+            usedCustomMeasureIds: [customH.cm.id],
+            manualBaseInfo, internalDiagInfos: sectionSegInfos,
+            formulaSym: 'S = a · h', formulaSub: `S = ${built.subBody} = ${GEO.fmtDisp(finalEval, 3)} м²`,
+            copyExpr: built.copyExpr, steps, helpers, altFormula: '',
+          };
+        }
         h = Math.sqrt(Math.max(0, c1 * c1 - Math.pow(tl.x - bl.x, 2)));
         const dx = Math.abs(tl.x - bl.x);
         const built = pickVerified((d) => ({
@@ -1154,6 +1215,36 @@ export const GEO = {
           manualBaseInfo, internalDiagInfos: sectionSegInfos,
           formulaSym: 'S = a · h', formulaSub: `S = ${built.subBody} = ${GEO.fmtDisp(finalEval, 3)} м²`,
           copyExpr: built.copyExpr, steps, helpers, altFormula: '',
+        };
+      }
+
+      // Для трапеции: если пользователь нанёс прямой замер высоты ⊥ между основаниями — считаем напрямую по S = 0,5·(a+b)·h!
+      if (customH) {
+        h = customH.cm.len;
+        const areaR = 0.5 * (a + b) * h;
+        const built = pickVerified((d) => ({
+          sym: 'S = 0,5 · (a + b) · h',
+          copyExpr: `0.5 * (${GEO.fmtSmart(a, d)} + ${GEO.fmtSmart(b, d)}) * ${GEO.fmtSmart(h, d)}`,
+          subBody: `0,5 · (${GEO.fmtDisp(a, d)} + ${GEO.fmtDisp(b, d)}) · ${GEO.fmtDisp(h, d)}`,
+        }), areaR);
+        steps.push(`b = ${eTop.name} = ${GEO.fmtDisp(b, built.usedDec)} м (${describeSeg(eTop)})`);
+        steps.push(`a = ${botName} = ${GEO.fmtDisp(a, built.usedDec)} м (${hasManualBase ? 'ручной замер' : (eBot.kind === 'diff' ? `из стен: ${eBot.formulaSym}` : describeSeg(eBot))})`);
+        steps.push(`h = ${GEO.fmtDisp(h, built.usedDec)} м (доп. замер: ${customH.cm.label})`);
+        helpers.push({ type: 'rightAngle', at: customH.foot, p1: customH.top, p2: GEO.dist(customH.foot, br) >= GEO.dist(customH.foot, bl) ? br : bl });
+        const finalEval = Math.abs(built.evalArea - areaR) > 0.0005 ? built.evalArea : areaR;
+        return {
+          ...sec, area: areaR, displayArea: areaR, geomInvalid: false,
+          hasFict: eBot.isFict || eTop.isFict,
+          hasManualBase: true,
+          usedCustomMeasureIds: [customH.cm.id],
+          manualBaseInfo, internalDiagInfos: sectionSegInfos,
+          formulaSym: 'S = 0,5 · (a + b) · h',
+          formulaSub: `S = ${built.subBody} = ${GEO.fmtDisp(finalEval, 3)} м²`,
+          copyExpr: built.copyExpr,
+          steps, helpers,
+          altFormula: manualBaseInfo && !hasManualBase
+            ? `Нажмите на «↔ ${botName}» на чертеже, чтобы ввести ручной замер основания.`
+            : `Использован прямой замер высоты (${customH.cm.label}) вместо расчёта через боковые стороны.`,
         };
       }
 
@@ -1452,6 +1543,36 @@ export const GEO = {
             altFormula: geomInvalid ? `Гипотенуза ${hyp.name} (${GEO.fmtDisp(hLen, 3)} м) должна быть длиннее катета ${knownLeg.name} (${GEO.fmtDisp(kLen, 3)} м).` : '',
           };
         }
+      }
+    }
+
+    // 2.5) Если пользователь нанёс высоту ⊥ от вершины треугольника на известное основание — считаем по S = 0,5·a·h!
+    for (let ci = 0; ci < 3; ci++) {
+      const apex = triPts[ci];
+      const baseEdge = edgesInfo[(ci + 1) % 3];
+      if (!isKnownEdge(baseEdge)) continue;
+      const alt = findCustomAltitude(apex, baseEdge.pa, baseEdge.pb);
+      if (alt) {
+        const a = baseEdge.len, h = alt.cm.len, areaAlt = 0.5 * a * h;
+        const built = pickVerified((d) => ({
+          sym: 'S = 0,5 · a · h',
+          copyExpr: `0.5 * ${GEO.fmtSmart(a, d)} * ${GEO.fmtSmart(h, d)}`,
+          subBody: `0,5 · ${GEO.fmtDisp(a, d)} · ${GEO.fmtDisp(h, d)}`,
+        }), areaAlt);
+        steps.push(`a = ${baseEdge.name} = ${GEO.fmtDisp(a, built.usedDec)} м (${describeSeg(baseEdge)})`);
+        steps.push(`h = ${GEO.fmtDisp(h, built.usedDec)} м (доп. замер: ${alt.cm.label})`);
+        helpers.push({ type: 'rightAngle', at: alt.foot, p1: alt.top, p2: GEO.dist(alt.foot, baseEdge.pb) >= GEO.dist(alt.foot, baseEdge.pa) ? baseEdge.pb : baseEdge.pa });
+        const finalEval = Math.abs(built.evalArea - areaAlt) > 0.0005 ? built.evalArea : areaAlt;
+        return {
+          ...sec, area: areaAlt, displayArea: areaAlt,
+          hasFict: baseEdge.isFict, hasManualBase: true,
+          usedCustomMeasureIds: [alt.cm.id],
+          manualBaseInfo: null, internalDiagInfos: sectionSegInfos,
+          formulaSym: 'S = 0,5 · a · h',
+          formulaSub: `S = ${built.subBody} = ${GEO.fmtDisp(finalEval, 3)} м²`,
+          copyExpr: built.copyExpr, steps, helpers,
+          altFormula: `Использован прямой замер высоты (${alt.cm.label}) вместо формулы Герона / sin(γ).`,
+        };
       }
     }
 
