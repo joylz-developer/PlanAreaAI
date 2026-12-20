@@ -176,57 +176,70 @@ export function updateSectionHighlight() {
 export function renderHelpers() {
   el.layerHelpers.innerHTML = '';
   const activeIdx = state.hoverSectionIdx >= 0 ? state.hoverSectionIdx : state.lockedSectionIdx;
-  if (activeIdx < 0 || !state.computed.sections[activeIdx]) return;
-  const sec = state.computed.sections[activeIdx];
   const dark = state.theme === 'dark';
 
-  (sec.helpers || []).forEach(h => {
-    if (h.type === 'height') {
-      const a = worldToScreen(h.p1.x, h.p1.y), b = worldToScreen(h.p2.x, h.p2.y);
-      el.layerHelpers.appendChild(svgEl('line', {
-        x1: a.x, y1: a.y, x2: b.x, y2: b.y,
-        stroke: dark ? '#fbbf24' : '#d97706', 'stroke-width': 2, 'stroke-dasharray': '5 4',
-      }));
-      if (h.text) {
-        appendPillLabel(el.layerHelpers, 0.5 * (a.x + b.x), 0.5 * (a.y + b.y), h.text, {
-          bg: dark ? '#78350f' : '#fef3c7', stroke: dark ? '#fbbf24' : '#d97706',
-          color: dark ? '#fef3c7' : '#78350f', fontSize: 10.5, h: 18,
+  const drawSectionHelpers = (sec, isActive) => {
+    const g = svgEl('g', { opacity: isActive ? '1' : '0.82', style: 'pointer-events:none;' });
+    (sec.helpers || []).forEach(h => {
+      if (h.type === 'height') {
+        const a = worldToScreen(h.p1.x, h.p1.y), b = worldToScreen(h.p2.x, h.p2.y);
+        g.appendChild(svgEl('line', {
+          x1: a.x, y1: a.y, x2: b.x, y2: b.y,
+          stroke: dark ? '#fbbf24' : '#d97706', 'stroke-width': isActive ? 2.2 : 1.7, 'stroke-dasharray': '5 4',
+        }));
+        if (h.text) {
+          appendPillLabel(g, 0.5 * (a.x + b.x), 0.5 * (a.y + b.y), h.text, {
+            bg: dark ? '#78350f' : '#fef3c7', stroke: dark ? '#fbbf24' : '#d97706',
+            color: dark ? '#fef3c7' : '#78350f', fontSize: 10.5, h: 18,
+          });
+        }
+      } else if (h.type === 'rightAngle') {
+        // Для неактивных прямоугольников не дублируем уголки, чтобы не загромождать чертёж
+        if (!isActive && sec.type === 'rect') return;
+        const c = worldToScreen(h.at.x, h.at.y);
+        const p1 = worldToScreen(h.p1.x, h.p1.y), p2 = worldToScreen(h.p2.x, h.p2.y);
+        const v1x = p1.x - c.x, v1y = p1.y - c.y, l1 = Math.hypot(v1x, v1y);
+        const v2x = p2.x - c.x, v2y = p2.y - c.y, l2 = Math.hypot(v2x, v2y);
+        if (l1 > 10 && l2 > 10) {
+          const sz = isActive ? 11 : 9.5;
+          const u1x = (v1x / l1) * sz, u1y = (v1y / l1) * sz;
+          const u2x = (v2x / l2) * sz, u2y = (v2y / l2) * sz;
+          g.appendChild(svgEl('path', {
+            d: `M${c.x + u1x},${c.y + u1y} L${c.x + u1x + u2x},${c.y + u1y + u2y} L${c.x + u2x},${c.y + u2y}`,
+            fill: 'none', stroke: dark ? '#fbbf24' : '#d97706', 'stroke-width': isActive ? 1.8 : 1.5,
+          }));
+        }
+      } else if (h.type === 'projLabel') {
+        const a = worldToScreen(h.p1.x, h.p1.y), b = worldToScreen(h.p2.x, h.p2.y);
+        appendPillLabel(g, 0.5 * (a.x + b.x), 0.5 * (a.y + b.y) - 16, h.text, {
+          bg: dark ? '#0c4a6e' : '#e0f2fe', stroke: dark ? '#38bdf8' : '#0284c7',
+          color: dark ? '#e0f2fe' : '#0c4a6e', fontSize: 10, h: 17,
         });
-      }
-    } else if (h.type === 'rightAngle') {
-      const c = worldToScreen(h.at.x, h.at.y);
-      const p1 = worldToScreen(h.p1.x, h.p1.y), p2 = worldToScreen(h.p2.x, h.p2.y);
-      const v1x = p1.x - c.x, v1y = p1.y - c.y, l1 = Math.hypot(v1x, v1y);
-      const v2x = p2.x - c.x, v2y = p2.y - c.y, l2 = Math.hypot(v2x, v2y);
-      if (l1 > 10 && l2 > 10) {
-        const sz = 11;
-        const u1x = (v1x / l1) * sz, u1y = (v1y / l1) * sz;
-        const u2x = (v2x / l2) * sz, u2y = (v2y / l2) * sz;
-        el.layerHelpers.appendChild(svgEl('path', {
-          d: `M${c.x + u1x},${c.y + u1y} L${c.x + u1x + u2x},${c.y + u1y + u2y} L${c.x + u2x},${c.y + u2y}`,
-          fill: 'none', stroke: dark ? '#fbbf24' : '#d97706', 'stroke-width': 1.8,
+      } else if (h.type === 'sideLabel' && isActive) {
+        const a = worldToScreen(h.p1.x, h.p1.y), b = worldToScreen(h.p2.x, h.p2.y);
+        appendPillLabel(g, 0.5 * (a.x + b.x), 0.5 * (a.y + b.y) - 18, h.text, {
+          bg: dark ? '#1e293b' : '#ffffff', stroke: dark ? '#38bdf8' : '#0284c7',
+          color: dark ? '#7dd3fc' : '#0369a1', fontSize: 10, h: 17,
+        });
+      } else if (h.type === 'diagHighlight' && isActive) {
+        const a = worldToScreen(h.p1.x, h.p1.y), b = worldToScreen(h.p2.x, h.p2.y);
+        g.appendChild(svgEl('line', {
+          x1: a.x, y1: a.y, x2: b.x, y2: b.y,
+          stroke: dark ? '#fbbf24' : '#ea580c', 'stroke-width': 2.5, 'stroke-dasharray': '7 4',
         }));
       }
-    } else if (h.type === 'projLabel') {
-      const a = worldToScreen(h.p1.x, h.p1.y), b = worldToScreen(h.p2.x, h.p2.y);
-      appendPillLabel(el.layerHelpers, 0.5 * (a.x + b.x), 0.5 * (a.y + b.y) - 16, h.text, {
-        bg: dark ? '#0c4a6e' : '#e0f2fe', stroke: dark ? '#38bdf8' : '#0284c7',
-        color: dark ? '#e0f2fe' : '#0c4a6e', fontSize: 10, h: 17,
-      });
-    } else if (h.type === 'sideLabel') {
-      const a = worldToScreen(h.p1.x, h.p1.y), b = worldToScreen(h.p2.x, h.p2.y);
-      appendPillLabel(el.layerHelpers, 0.5 * (a.x + b.x), 0.5 * (a.y + b.y) - 18, h.text, {
-        bg: dark ? '#1e293b' : '#ffffff', stroke: dark ? '#38bdf8' : '#0284c7',
-        color: dark ? '#7dd3fc' : '#0369a1', fontSize: 10, h: 17,
-      });
-    } else if (h.type === 'diagHighlight') {
-      const a = worldToScreen(h.p1.x, h.p1.y), b = worldToScreen(h.p2.x, h.p2.y);
-      el.layerHelpers.appendChild(svgEl('line', {
-        x1: a.x, y1: a.y, x2: b.x, y2: b.y,
-        stroke: dark ? '#fbbf24' : '#ea580c', 'stroke-width': 2.5, 'stroke-dasharray': '7 4',
-      }));
-    }
+    });
+    if (g.childNodes.length > 0) el.layerHelpers.appendChild(g);
+  };
+
+  // Сначала рисуем постоянные вспомогательные линии неактивных участков, затем активный поверх них
+  state.computed.sections.forEach((sec, idx) => {
+    if (idx === activeIdx) return;
+    drawSectionHelpers(sec, false);
   });
+  if (activeIdx >= 0 && state.computed.sections[activeIdx]) {
+    drawSectionHelpers(state.computed.sections[activeIdx], true);
+  }
 }
 
 export function renderWallsAndDraft() {
@@ -532,6 +545,45 @@ export function renderInternalMeasures() {
       g.addEventListener('click', (e) => {
         e.stopPropagation();
         openBasePopover(mb, getLocalScreen(e));
+      });
+    }
+    el.layerInternalMeasures.appendChild(g);
+  });
+
+  // 2.5) Дополнительные ручные замеры пользователя (pair_u_v), не вошедшие в обязательные сегменты
+  Object.entries(state.manualBases || {}).forEach(([k, val]) => {
+    if (drawnKeys.has(k) || !Number.isFinite(val) || val <= 0.001) return;
+    const m = /^pair_(\d+)_(\d+)$/.exec(k);
+    if (!m) return;
+    const u = Number(m[1]), v = Number(m[2]);
+    if (!state.points[u] || !state.points[v]) return;
+    drawnKeys.add(k);
+    const p1 = state.points[u], p2 = state.points[v];
+    const a = worldToScreen(p1.x, p1.y), b = worldToScreen(p2.x, p2.y);
+    const col = dark ? '#34d399' : '#059669';
+    const baseName = `${vertexLabel(Math.min(u, v))}${vertexLabel(Math.max(u, v))}`;
+    const geomLen = GEO.dist(p1, p2);
+    const g = svgEl('g', { class: 'internal-base-group', style: disablePtr ? 'pointer-events:none;' : '' });
+    g.appendChild(svgEl('line', { x1: a.x, y1: a.y, x2: b.x, y2: b.y, stroke: col, 'stroke-width': 1.8, 'stroke-dasharray': '6 4', opacity: 0.85 }));
+    const txt = `✓ ${baseName}: ${fmtLen(val)} (доп.)`;
+    const mx = 0.5 * (a.x + b.x), my = 0.5 * (a.y + b.y);
+    const approxW = Math.max(66, txt.length * 6.2 + 14);
+    g.appendChild(svgEl('rect', {
+      x: mx - approxW / 2, y: my - 9.5, width: approxW, height: 19, rx: 9.5,
+      fill: dark ? '#064e3b' : '#d1fae5', stroke: col, 'stroke-width': 1.3, class: 'internal-base-pill',
+    }));
+    g.appendChild(svgEl('text', {
+      x: mx, y: my + 3.5, 'text-anchor': 'middle', fill: dark ? '#a7f3d0' : '#065f46',
+      'font-size': 10, 'font-weight': '600', 'font-family': 'JetBrains Mono, ui-monospace, monospace',
+    }, txt));
+    if (!disablePtr) {
+      g.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openBasePopover({
+          key: k, baseName, kind: 'triDiag', p1, p2,
+          geomLen, derivedLen: geomLen, hasManual: true, manualVal: val,
+          effectiveLen: val, method: 'manual',
+        }, getLocalScreen(e));
       });
     }
     el.layerInternalMeasures.appendChild(g);

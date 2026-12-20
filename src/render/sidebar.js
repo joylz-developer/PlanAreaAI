@@ -68,6 +68,9 @@ export function renderSidebar() {
   // Карточка фиктивных размеров линий
   renderFictCard();
 
+  // Карточка дополнительных замеров (диагонали / расстояния)
+  renderExtraMeasuresCard();
+
   // Описание глобального режима разбиения
   const descMap = {
     auto: 'Режим «Авто»: разбивает фигуру на реальные прямоугольники, прямоугольные треугольники и трапеции.',
@@ -327,6 +330,109 @@ export function syncFictCardInput() {
     if (state.points[u] && state.points[v]) {
       el.fictLenInput.value = fmtLenNum(GEO.dist(state.points[u], state.points[v]));
     }
+  }
+}
+
+export function renderExtraMeasuresCard() {
+  if (!el.extraPtASelect || !el.extraPtBSelect || !el.extraMeasuresList) return;
+  const prevA = el.extraPtASelect.value;
+  const prevB = el.extraPtBSelect.value;
+  el.extraPtASelect.innerHTML = '';
+  el.extraPtBSelect.innerHTML = '';
+  state.points.forEach((_, i) => {
+    const lbl = vertexLabel(i);
+    const oA = document.createElement('option');
+    oA.value = String(i); oA.textContent = lbl;
+    el.extraPtASelect.appendChild(oA);
+    const oB = document.createElement('option');
+    oB.value = String(i); oB.textContent = lbl;
+    el.extraPtBSelect.appendChild(oB);
+  });
+  if (state.points.length >= 2) {
+    el.extraPtASelect.value = (prevA && state.points[Number(prevA)]) ? prevA : '0';
+    el.extraPtBSelect.value = (prevB && state.points[Number(prevB)] && prevB !== el.extraPtASelect.value)
+      ? prevB
+      : (el.extraPtASelect.value === '2' ? '0' : String(Math.min(2, state.points.length - 1)));
+    const u = Number(el.extraPtASelect.value), v = Number(el.extraPtBSelect.value);
+    const k = `pair_${Math.min(u, v)}_${Math.max(u, v)}`;
+    const cur = state.manualBases[k];
+    if (document.activeElement !== el.extraLenInput && state.points[u] && state.points[v]) {
+      el.extraLenInput.value = fmtLenNum(Number.isFinite(cur) && cur > 0.001 ? cur : GEO.dist(state.points[u], state.points[v]));
+    }
+  } else {
+    el.extraLenInput.value = '';
+  }
+
+  // Какие ключи реально участвуют в текущем разбиении и формулах
+  const usedKeys = new Set();
+  state.computed.sections.forEach(sec => {
+    if (sec.manualBaseInfo && sec.manualBaseInfo.hasManual) usedKeys.add(sec.manualBaseInfo.key);
+    (sec.internalDiagInfos || []).forEach(si => {
+      if (si && si.hasManual) usedKeys.add(si.key);
+    });
+  });
+
+  const entries = Object.entries(state.manualBases || {}).filter(([, val]) => Number.isFinite(val) && val > 0.001);
+  el.extraMeasuresList.innerHTML = '';
+  if (entries.length === 0) return;
+
+  entries.forEach(([k, val]) => {
+    let label = k;
+    let geomL = null;
+    let p1 = null, p2 = null;
+    const mp = /^pair_(\d+)_(\d+)$/.exec(k);
+    if (mp) {
+      const u = Number(mp[1]), v = Number(mp[2]);
+      if (!state.points[u] || !state.points[v]) return;
+      p1 = state.points[u]; p2 = state.points[v];
+      label = `${vertexLabel(Math.min(u, v))}${vertexLabel(Math.max(u, v))}`;
+      geomL = GEO.dist(p1, p2);
+    } else {
+      const req = state.computed.requiredSegs.find(s => s.key === k);
+      if (req) { label = req.baseName; geomL = req.geomLen; p1 = req.p1; p2 = req.p2; }
+    }
+    const isUsed = usedKeys.has(k);
+    const diffMm = geomL !== null ? Math.round((val - geomL) * 1000) : null;
+    const diffHint = (diffMm !== null && Math.abs(diffMm) >= 2) ? ` (${diffMm > 0 ? '+' : ''}${diffMm} мм)` : '';
+    const row = document.createElement('div');
+    row.className = 'flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800/70 text-[11px]';
+    row.innerHTML = `
+      <button type="button" data-extra-edit="${k}" class="flex items-center gap-1.5 min-w-0 text-left hover:underline">
+        <span class="font-mono font-semibold text-emerald-800 dark:text-emerald-200 truncate">✓ ${label}: ${fmtLen(val)}</span>
+        <span class="text-[10px] px-1.5 py-0.5 rounded-full shrink-0 ${isUsed ? 'bg-emerald-200/80 dark:bg-emerald-900/70 text-emerald-900 dark:text-emerald-200' : 'bg-slate-200/80 dark:bg-slate-800 text-slate-500 dark:text-slate-400'}">${isUsed ? 'в расчёте' : 'доп.'}</span>
+        ${diffHint ? `<span class="text-[10px] text-slate-400 hidden sm:inline shrink-0">${diffHint}</span>` : ''}
+      </button>
+      <button type="button" data-extra-del="${k}" class="text-slate-400 hover:text-rose-500 px-1 shrink-0" title="Удалить замер">✕</button>
+    `;
+    row.querySelector('[data-extra-edit]').addEventListener('click', () => {
+      if (p1 && p2) {
+        openBasePopover({
+          key: k, baseName: label, kind: 'triDiag', p1, p2,
+          geomLen: geomL || val, derivedLen: geomL || val,
+          hasManual: true, manualVal: val, effectiveLen: val, method: 'manual',
+        }, worldToScreen(0.5 * (p1.x + p2.x), 0.5 * (p1.y + p2.y)));
+      }
+    });
+    row.querySelector('[data-extra-del]').addEventListener('click', () => {
+      delete state.manualBases[k];
+      pushHistory();
+      recalcAndRender();
+    });
+    el.extraMeasuresList.appendChild(row);
+  });
+
+  if (entries.length > 1) {
+    const resetAllBtn = document.createElement('button');
+    resetAllBtn.type = 'button';
+    resetAllBtn.className = 'w-full text-[10.5px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline pt-0.5';
+    resetAllBtn.textContent = 'Сбросить все доп. замеры';
+    resetAllBtn.addEventListener('click', () => {
+      state.manualBases = {};
+      pushHistory();
+      recalcAndRender();
+      showToast('Все дополнительные замеры сброшены');
+    });
+    el.extraMeasuresList.appendChild(resetAllBtn);
   }
 }
 

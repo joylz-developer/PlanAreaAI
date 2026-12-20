@@ -300,8 +300,8 @@ export const GEO = {
     }
     return loops;
   },
-  // Умная триангуляция методом Ear Clipping с приоритетом прямых углов (90°)
-  triangulate(pts) {
+  // Умная триангуляция методом Ear Clipping с приоритетом ручных замеров и прямых углов (90°)
+  triangulate(pts, mbLookup = {}) {
     const work = pts.map(p => ({ ...p }));
     const tris = [];
     const angleAt = (a, b, c) => {
@@ -309,6 +309,11 @@ export const GEO = {
       const l1 = Math.hypot(v1x, v1y), l2 = Math.hypot(v2x, v2y);
       if (l1 < 1e-9 || l2 < 1e-9) return 0;
       return (Math.acos(Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / (l1 * l2)))) * 180) / Math.PI;
+    };
+    const hasManualDiag = (p, q) => {
+      if (!mbLookup || p.vIdx < 0 || q.vIdx < 0) return false;
+      const k = `pair_${Math.min(p.vIdx, q.vIdx)}_${Math.max(p.vIdx, q.vIdx)}`;
+      return Number.isFinite(mbLookup[k]) && mbLookup[k] > 0.001;
     };
     const isEar = (i) => {
       const n = work.length;
@@ -331,10 +336,11 @@ export const GEO = {
         if (!isEar(i)) continue;
         const a = work[(i - 1 + n) % n], b = work[i], c = work[(i + 1) % n];
         const angB = angleAt(a, b, c);
-        // Приоритет прямому углу (чтобы Δ считался по 0,5·a·b без диагонали!)
+        // Наивысший приоритет — диагонали из доп. замеров пользователя, затем прямому углу 90°!
+        const manualBonus = hasManualDiag(a, c) ? 5000 : 0;
         const isRight = Math.abs(angB - 90) < 0.8 ? 1000 : 0;
         const area = 0.5 * Math.abs(GEO.cross(a, b, c));
-        const score = isRight + Math.min(angB, 180 - angB) * 0.5 + area * 0.1;
+        const score = manualBonus + isRight + Math.min(angB, 180 - angB) * 0.5 + area * 0.1;
         if (score > bestScore) { bestScore = score; bestIdx = i; }
       }
       if (bestIdx < 0) break;
@@ -457,19 +463,164 @@ export const GEO = {
     });
     return strips;
   },
+  // Объединяет смежные не-прямоугольные полосы (например, трапецию + Δ с виртуальной точкой T₁ на стене)
+  // и разбивает объединённый участок на простые фигуры, если есть прямой угол 90° или ручной доп. замер диагонали.
+  optimizeAutoSections(secs, mbLookup = {}) {
+    if (!secs || secs.length < 2) return secs;
+    const isRightTrap = (sec) => {
+      if (sec.type !== 'trapezoid' || !sec.pts || sec.pts.length !== 4) return false;
+      const [bl, br, tr, tl] = sec.pts;
+      return Math.abs(tl.x - bl.x) < 0.006 || Math.abs(tr.x - br.x) < 0.006;
+    };
+    const isSimpleLocked = (sec) => sec.type === 'rect' || sec.type === 'parallelogram' || isRightTrap(sec);
+    const ptSame = (a, b) => Math.hypot(a.x - b.x, a.y - b.y) < 2e-3;
+    const hasManualPair = (pts) => {
+      if (!mbLookup) return false;
+      const n = pts.length;
+      for (let i = 0; i < n; i++) {
+        for (let j = i + 2; j < n; j++) {
+          if (i === 0 && j === n - 1) continue;
+          const u = pts[i].vIdx, v = pts[j].vIdx;
+          if (u < 0 || v < 0) continue;
+          const k = `pair_${Math.min(u, v)}_${Math.max(u, v)}`;
+          if (Number.isFinite(mbLookup[k]) && mbLookup[k] > 0.001) return true;
+        }
+      }
+      return false;
+    };
+    const hasRightAngleVertex = (pts) => {
+      const n = pts.length;
+      for (let i = 0; i < n; i++) {
+        const a = pts[(i - 1 + n) % n], b = pts[i], c = pts[(i + 1) % n];
+        if (a.vIdx < 0 || b.vIdx < 0 || c.vIdx < 0) continue;
+        if (GEO.cross(a, b, c) <= 1e-6) continue;
+        const v1x = a.x - b.x, v1y = a.y - b.y, v2x = c.x - b.x, v2y = c.y - b.y;
+        const l1 = Math.hypot(v1x, v1y), l2 = Math.hypot(v2x, v2y);
+        if (l1 < 1e-6 || l2 < 1e-6) continue;
+        const ang = (Math.acos(Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / (l1 * l2)))) * 180) / Math.PI;
+        if (Math.abs(ang - 90) < 0.8) return true;
+      }
+      return false;
+    };
+    const tryMergePair = (secA, secB) => {
+      if (isSimpleLocked(secA) || isSimpleLocked(secB)) return null;
+      const pA = secA.pts, pB = secB.pts;
+      if (!pA || !pB || pA.length < 3 || pB.length < 3) return null;
+      let sharedA = -1, sharedB = -1;
+      for (let i = 0; i < pA.length; i++) {
+        const a1 = pA[i], a2 = pA[(i + 1) % pA.length];
+        for (let j = 0; j < pB.length; j++) {
+          const b1 = pB[j], b2 = pB[(j + 1) % pB.length];
+          if (ptSame(a1, b2) && ptSame(a2, b1)) {
+            if (a1.vIdx < 0 || a2.vIdx < 0) {
+              sharedA = i; sharedB = j; break;
+            }
+          }
+        }
+        if (sharedA >= 0) break;
+      }
+      if (sharedA < 0) return null;
+      // Соединяем два CCW контура без общего внутреннего ребра
+      const merged = [];
+      for (let k = 1; k < pA.length; k++) {
+        merged.push(pA[(sharedA + k) % pA.length]);
+      }
+      for (let k = 1; k < pB.length; k++) {
+        merged.push(pB[(sharedB + k) % pB.length]);
+      }
+      // Убираем коллинеарные виртуальные точки (vIdx < 0), лежащие на исходной стене
+      let changed = true;
+      while (changed && merged.length > 3) {
+        changed = false;
+        for (let i = 0; i < merged.length; i++) {
+          const curr = merged[i];
+          if (curr.vIdx >= 0) continue;
+          const prev = merged[(i - 1 + merged.length) % merged.length];
+          const next = merged[(i + 1) % merged.length];
+          const span = Math.hypot(next.x - prev.x, next.y - prev.y);
+          if (span > 1e-6 && Math.abs(GEO.cross(prev, curr, next)) / span < 0.004) {
+            merged.splice(i, 1);
+            changed = true;
+            break;
+          }
+        }
+      }
+      const areaSum = secA.area + secB.area;
+      const mergedArea = GEO.signedArea(merged);
+      if (merged.length < 3 || Math.abs(mergedArea - areaSum) > 0.01) return null;
+      const hasVirt = merged.some(p => p.vIdx < 0);
+      if (hasManualPair(merged) || (!hasVirt && hasRightAngleVertex(merged))) {
+        const tris = GEO.triangulate(merged, mbLookup);
+        if (tris.length > 0 && Math.abs(tris.reduce((s, t) => s + t.area, 0) - mergedArea) < 0.01) {
+          return tris;
+        }
+      }
+      return null;
+    };
+
+    const result = secs.slice();
+    let mergedAny = true;
+    let guard = 0;
+    while (mergedAny && guard++ < 10) {
+      mergedAny = false;
+      for (let i = 0; i < result.length; i++) {
+        for (let j = i + 1; j < result.length; j++) {
+          const repl = tryMergePair(result[i], result[j]);
+          if (repl) {
+            result.splice(j, 1);
+            result.splice(i, 1, ...repl);
+            mergedAny = true;
+            break;
+          }
+        }
+        if (mergedAny) break;
+      }
+    }
+    // Если внутри отдельной трапеции (например, эркера без T₁) пользователь указал диагональ — разбиваем по ней
+    const finalOut = [];
+    result.forEach(sec => {
+      if (sec.type === 'trapezoid' && sec.pts && sec.pts.length === 4 && hasManualPair(sec.pts)) {
+        const tris = GEO.triangulate(sec.pts, mbLookup);
+        if (tris.length > 0 && Math.abs(tris.reduce((s, t) => s + t.area, 0) - sec.area) < 0.01) {
+          finalOut.push(...tris);
+          return;
+        }
+      }
+      finalOut.push(sec);
+    });
+    return finalOut;
+  },
   // Подбирает оптимальное разбиение для фигуры
-  decompose(pts, mode) {
-    if (mode === 'triangles') return GEO.triangulate(pts);
+  decompose(pts, mode, mbLookup = {}) {
+    if (mode === 'triangles') return GEO.triangulate(pts, mbLookup);
     if (mode === 'trapezoids') return GEO.gaussStrips(pts);
     // Режим «Авто (Фигуры)»
     if (pts.length === 3) {
       return [{ type: 'triangle', name: 'Треугольник', pts: pts.slice(), area: Math.abs(GEO.signedArea(pts)) }];
     }
+    const hasUserDiag = (poly) => {
+      if (!mbLookup) return false;
+      const n = poly.length;
+      for (let i = 0; i < n; i++) {
+        for (let j = i + 2; j < n; j++) {
+          if (i === 0 && j === n - 1) continue;
+          const u = poly[i].vIdx, v = poly[j].vIdx;
+          if (u < 0 || v < 0) continue;
+          const k = `pair_${Math.min(u, v)}_${Math.max(u, v)}`;
+          if (Number.isFinite(mbLookup[k]) && mbLookup[k] > 0.001) return true;
+        }
+      }
+      return false;
+    };
     if (pts.length === 4) {
       const angs = GEO.interiorAngles(pts);
       if (angs.every(a => Math.abs(a - 90) < 0.8)) {
         const w = GEO.dist(pts[0], pts[1]), h = GEO.dist(pts[1], pts[2]);
         return [{ type: 'rect', name: Math.abs(w - h) < 0.005 ? 'Квадрат' : 'Прямоугольник', pts: pts.slice(), area: w * h }];
+      }
+      // Если пользователь явно задал диагональ четырёхугольника — разбиваем по ней
+      if (hasUserDiag(pts)) {
+        return GEO.triangulate(pts, mbLookup);
       }
       // Проверяем трапецию (одна пара противоположных сторон горизонтальна или параллельна)
       const horiz0 = Math.abs(pts[0].y - pts[1].y) < 0.005 && Math.abs(pts[2].y - pts[3].y) < 0.005;
@@ -479,11 +630,11 @@ export const GEO = {
         return [{ type: 'trapezoid', name: 'Трапеция', pts: bPts.slice(), area: Math.abs(GEO.signedArea(bPts)) }];
       }
       // Иначе умная триангуляция с приоритетом прямого угла!
-      return GEO.triangulate(pts);
+      return GEO.triangulate(pts, mbLookup);
     }
     const sliced = GEO.sliceByY(pts);
-    if (sliced.length > 0) return sliced;
-    return GEO.triangulate(pts);
+    if (sliced.length > 0) return GEO.optimizeAutoSections(sliced, mbLookup);
+    return GEO.triangulate(pts, mbLookup);
   },
   // Строит контекст входных стен для сопоставления сегментов
   buildPolyContext(loopPts) {
@@ -895,8 +1046,8 @@ export const GEO = {
     };
 
     const describeSeg = (siOrEdge) => {
-      const e = siOrEdge.segInfo ? siOrEdge : { segInfo: siOrEdge };
-      const si = e.segInfo;
+      const e = ('kind' in siOrEdge || 'segInfo' in siOrEdge) ? siOrEdge : { segInfo: siOrEdge };
+      const si = e.segInfo || null;
       if (!si) {
         if (e.kind === 'wall') return e.isFict ? 'фиктивный размер стены' : 'входная стена';
         if (e.kind === 'diff') return `из стен: ${e.formulaSym}`;
@@ -1090,18 +1241,21 @@ export const GEO = {
         steps.push(`${hExprSym} = ${GEO.fmtDisp(h, 3)} м`);
       }
 
-      // Вспомогательная графика при наведении на трапецию
+      // Вспомогательная графика: показываем только ту высоту и проекцию, которые участвуют в формуле!
       const footL = { x: tl.x, y: bl.y };
       const footR = { x: tr.x, y: br.y };
-      if (Math.abs(tl.x - bl.x) > 0.01) {
+      if (hExprSym === 'h = c₁') {
+        helpers.push({ type: 'rightAngle', at: bl, p1: tl, p2: br });
+      } else if (hExprSym === 'h = c₂') {
+        helpers.push({ type: 'rightAngle', at: br, p1: tr, p2: bl });
+      } else if (Math.abs(tl.x - bl.x) > 0.01) {
         helpers.push({ type: 'height', p1: tl, p2: footL, text: `h=${GEO.fmtDisp(h, 3)}` });
         helpers.push({ type: 'rightAngle', at: footL, p1: tl, p2: br });
         helpers.push({ type: 'projLabel', p1: bl, p2: footL, text: `x₁=${GEO.fmtDisp(Math.abs(x1), 3)}` });
-      }
-      if (Math.abs(tr.x - br.x) > 0.01) {
-        helpers.push({ type: 'height', p1: tr, p2: footR, text: Math.abs(tl.x - bl.x) <= 0.01 ? `h=${GEO.fmtDisp(h, 3)}` : '' });
+      } else if (Math.abs(tr.x - br.x) > 0.01) {
+        helpers.push({ type: 'height', p1: tr, p2: footR, text: `h=${GEO.fmtDisp(h, 3)}` });
         helpers.push({ type: 'rightAngle', at: footR, p1: tr, p2: bl });
-        if (!isIsosceles) helpers.push({ type: 'projLabel', p1: footR, p2: br, text: `x₂=${GEO.fmtDisp(Math.abs(x2), 3)}` });
+        helpers.push({ type: 'projLabel', p1: footR, p2: br, text: `x₂=${GEO.fmtDisp(Math.abs(x2), 3)}` });
       }
 
       const finalEval = Math.abs(built.evalArea - areaR) > 0.0005 ? built.evalArea : areaR;
@@ -1302,8 +1456,10 @@ export const GEO = {
     }
 
     // 3) В режиме «Авто» при 2 входных стенах и угле между ними — S = 0,5·a·b·sin(γ)
+    // (если диагональ НЕ известна вручную или по точной т. Пифагора)
     const hasAnyManualSeg = edgesInfo.some(e => e.isManual);
-    if (!hasAnyManualSeg && decompMode !== 'triangles') {
+    const hasKnownPythDiag = edgesInfo.some(e => e.isDiag && e.segInfo && e.segInfo.method === 'pythagoras' && !(e.segInfo.pendingDeps && e.segInfo.pendingDeps.length));
+    if (!hasAnyManualSeg && !hasKnownPythDiag && decompMode !== 'triangles') {
       const realEdges = edgesInfo.filter(e => !e.isDiag);
       if (realEdges.length === 2) {
         const eA = realEdges[0], eB = realEdges[1];

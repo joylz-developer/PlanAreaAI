@@ -15,7 +15,7 @@ import { openContextMenu } from './contextMenu.js';
 import { maState, openManualAnglesModal, renderManualAnglesTable, renderManualPreviewOnly, solveManualPolygon } from './manualAngles.js';
 import { closeBasePopover, closeWallPopover, syncWallDirButtons, updateBasePopoverPreview, updateWallPopoverPreview } from './popovers.js';
 import { commitTransformOp, startTransformOp, syncToolbarUI, updateSelectionBars } from './sync.js';
-import { fmtLen, getLocalScreen, parseUnitToMeters, screenToWorld, worldToScreen } from '../utils/format.js';
+import { fmtLen, fmtLenNum, getLocalScreen, parseUnitToMeters, screenToWorld, worldToScreen } from '../utils/format.js';
 import { clearAllLocks, isEdgeLocked, toggleEdgeLock } from '../utils/locks.js';
 import { edgePairKey, safeEvalMath, sanitizeCopyExpr, vertexLabel } from '../utils/math.js';
 import { findEdgeNearScreen, findVertexNearScreen, getEdgeDegree, isEdgeExists } from '../utils/svg.js';
@@ -201,6 +201,30 @@ export function bindEvents() {
     showToast(`~ Задан фиктивный размер ${vertexLabel(u)}–${vertexLabel(v)} = ${fmtLen(valM)}`);
   });
   el.fictLenInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); el.btnFictSet.click(); } });
+
+  // Дополнительные замеры (диагонали / расстояния между любыми двумя точками)
+  const syncExtraInputPlaceholder = () => {
+    const u = Number(el.extraPtASelect.value), v = Number(el.extraPtBSelect.value);
+    if (!Number.isInteger(u) || !Number.isInteger(v) || u === v || !state.points[u] || !state.points[v]) return;
+    const k = `pair_${Math.min(u, v)}_${Math.max(u, v)}`;
+    const cur = state.manualBases[k];
+    el.extraLenInput.value = fmtLenNum(Number.isFinite(cur) && cur > 0.001 ? cur : GEO.dist(state.points[u], state.points[v]));
+  };
+  el.extraPtASelect.addEventListener('change', syncExtraInputPlaceholder);
+  el.extraPtBSelect.addEventListener('change', syncExtraInputPlaceholder);
+  el.btnExtraAdd.addEventListener('click', () => {
+    const u = Number(el.extraPtASelect.value), v = Number(el.extraPtBSelect.value);
+    if (!Number.isInteger(u) || !Number.isInteger(v) || u === v || !state.points[u] || !state.points[v]) {
+      showToast('Выберите две разные точки чертежа'); return;
+    }
+    const valM = parseUnitToMeters(el.extraLenInput.value);
+    if (!Number.isFinite(valM) || valM <= 0.0005) { showToast('Введите корректную положительную длину'); return; }
+    const k = `pair_${Math.min(u, v)}_${Math.max(u, v)}`;
+    state.manualBases[k] = valM;
+    pushHistory(); recalcAndRender();
+    showToast(`✓ Доп. замер ${vertexLabel(Math.min(u, v))}${vertexLabel(Math.max(u, v))} = ${fmtLen(valM)} добавлен`);
+  });
+  el.extraLenInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); el.btnExtraAdd.click(); } });
 
   // Выделение AutoCAD: Stretch / Move / Dissolve / Delete
   el.btnStretchSel.addEventListener('click', () => startTransformOp('stretch'));

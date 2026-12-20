@@ -28,7 +28,7 @@ export function computeModel(mbOverride = null) {
       const effectiveHole = ov !== undefined ? ov : loop.isHole;
       const lMode = state.loopDecompModes[loop.id] || state.decompMode;
       const polyCtx = GEO.buildPolyContext(loop.pts);
-      const rawSecs = GEO.decompose(loop.pts, lMode);
+      const rawSecs = GEO.decompose(loop.pts, lMode, mbLookup);
       const segCtx = (lMode !== 'trapezoids') ? GEO.computeLoopRequiredSegments(rawSecs, polyCtx, mbLookup, loop.pts) : { segMap: new Map(), virtPoints: [] };
 
       segCtx.virtPoints.forEach(vp => virtPoints.push(vp));
