@@ -8,7 +8,7 @@ import { state } from '../state.js';
 import { openWallPopover } from './popovers.js';
 import { syncToolbarUI } from './sync.js';
 import { screenToWorld } from '../utils/format.js';
-import { isAngleLocked, isEdgeLocked, toggleAngleLock, toggleEdgeLock } from '../utils/locks.js';
+import { isAngleLocked, isEdgeLocked, isVertexLocked, toggleAngleLock, toggleEdgeLock, toggleVertexLock } from '../utils/locks.js';
 import { edgePairKey, vertexLabel } from '../utils/math.js';
 import { findEdgeNearScreen, findVertexNearScreen, getEdgeDegree, isPointInsideAnyOuterRoom } from '../utils/svg.js';
 import { showToast } from '../utils/ui.js';
@@ -23,6 +23,7 @@ export function openContextMenu(clientX, clientY, sx, sy) {
   if (vIdx >= 0) {
     const deg = getEdgeDegree(vIdx);
     items.push({ label: `↗ Начать линию от ${vertexLabel(vIdx)}`, fn: () => { state.mode = 'draw'; state.activeVertexIdx = vIdx; state.draftLenStr = ''; syncToolbarUI(); renderAll(); } });
+    items.push({ label: isVertexLocked(vIdx) ? `📍 Открепить точку ${vertexLabel(vIdx)}` : `📌 Закрепить точку ${vertexLabel(vIdx)}`, fn: () => toggleVertexLock(vIdx) });
     items.push({ label: isAngleLocked(vIdx) ? `🔓 Снять замок угла ${vertexLabel(vIdx)}` : `🔒 Закрепить угол ${vertexLabel(vIdx)}`, fn: () => toggleAngleLock(vIdx) });
     if (deg === 2) items.push({ label: `⇄ Растворить точку ${vertexLabel(vIdx)} (слить линии)`, fn: () => dissolveVertex(vIdx) });
     if (deg > 0) items.push({ label: `✂ Разорвать связи точки ${vertexLabel(vIdx)}`, fn: () => {

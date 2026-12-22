@@ -20,6 +20,7 @@ export const state = {
   closureMeta: null,
   lockedEdges: new Set(),
   lockedAngles: new Set(),
+  lockedVertices: new Set(),
   fictEnabled: true,
   fictEdges: {}, // edgePairKey -> { len: number, enabled: boolean }
   manualBases: {}, // segKey -> number (метры)

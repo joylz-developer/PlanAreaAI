@@ -26,6 +26,7 @@ export function snapshotState() {
     edges: state.edges.map(e => [e[0], e[1]]),
     lockedEdges: Array.from(state.lockedEdges),
     lockedAngles: Array.from(state.lockedAngles),
+    lockedVertices: Array.from(state.lockedVertices),
     fictEnabled: state.fictEnabled,
     fictEdges: state.fictEdges,
     manualBases: state.manualBases,
@@ -56,6 +57,7 @@ export function restoreHistory(snapStr) {
     state.edges = (s.edges || []).filter(([u, v]) => state.points[u] && state.points[v] && u !== v);
     state.lockedEdges = new Set(s.lockedEdges || []);
     state.lockedAngles = new Set(s.lockedAngles || []);
+    state.lockedVertices = new Set((s.lockedVertices || []).filter(i => state.points[i]));
     state.fictEnabled = s.fictEnabled !== false;
     state.fictEdges = s.fictEdges || {};
     state.manualBases = s.manualBases || {};
@@ -94,6 +96,7 @@ export function saveLocal() {
       edges: state.edges,
       lockedEdges: Array.from(state.lockedEdges),
       lockedAngles: Array.from(state.lockedAngles),
+      lockedVertices: Array.from(state.lockedVertices),
       fictEnabled: state.fictEnabled,
       fictEdges: state.fictEdges,
       manualBases: state.manualBases,
@@ -126,6 +129,7 @@ export function loadLocal() {
     state.edges = s.edges.filter(([u, v]) => Number.isInteger(u) && Number.isInteger(v) && state.points[u] && state.points[v] && u !== v);
     state.lockedEdges = new Set(Array.isArray(s.lockedEdges) ? s.lockedEdges : []);
     state.lockedAngles = new Set(Array.isArray(s.lockedAngles) ? s.lockedAngles : []);
+    state.lockedVertices = new Set(Array.isArray(s.lockedVertices) ? s.lockedVertices.filter(i => Number.isInteger(i) && state.points[i]) : []);
     state.fictEnabled = s.fictEnabled !== false;
     state.fictEdges = (s.fictEdges && typeof s.fictEdges === 'object') ? s.fictEdges : {};
     state.manualBases = (s.manualBases && typeof s.manualBases === 'object') ? s.manualBases : {};

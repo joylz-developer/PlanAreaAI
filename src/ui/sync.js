@@ -4,7 +4,7 @@ import { el } from '../dom.js';
 import { renderWallsAndDraft } from '../render/svgRenderer.js';
 import { state } from '../state.js';
 import { fmtLen, fmtLenNum, unitStr } from '../utils/format.js';
-import { enforceLockedEdgesTransform, isAngleLocked } from '../utils/locks.js';
+import { enforceLockedEdgesTransform, isAngleLocked, isVertexLocked } from '../utils/locks.js';
 import { vertexLabel } from '../utils/math.js';
 import { getConnectedComponent, getEdgeDegree } from '../utils/svg.js';
 import { showToast } from '../utils/ui.js';
@@ -87,6 +87,14 @@ export function updateSelectionBars() {
     el.selCountBadge.textContent = `Выделено: ${count}`;
     const canDissolve = Array.from(state.selectedVertices).some(vi => getEdgeDegree(vi) === 2);
     el.btnDissolveSel.classList.toggle('hidden', !canDissolve);
+    if (el.btnPinSel) {
+      const hasVerts = state.selectedVertices.size > 0;
+      el.btnPinSel.classList.toggle('hidden', !hasVerts);
+      if (hasVerts) {
+        const allPinned = Array.from(state.selectedVertices).every(vi => isVertexLocked(vi));
+        el.btnPinSel.textContent = allPinned ? '📍 Открепить' : '📌 Закрепить';
+      }
+    }
   } else {
     el.selectionBar.classList.add('hidden');
   }
@@ -118,9 +126,13 @@ export function startTransformOp(kind) {
 // Если перемещаемая линия смежна с закреплённым углом (на своём или соседнем узле),
 // её концы скользят вдоль направлений закреплённых смежных стен, сохраняя углы точными.
 export function computeConstrainedTransformPoints(basePoints, origVerts, dx, dy) {
-  const result = basePoints.map((p, i) => origVerts.has(i) ? { x: p.x + dx, y: p.y + dy } : { x: p.x, y: p.y });
+  const movableVerts = new Set();
+  origVerts.forEach(vi => {
+    if (!isVertexLocked(vi)) movableVerts.add(vi);
+  });
+  const result = basePoints.map((p, i) => movableVerts.has(i) ? { x: p.x + dx, y: p.y + dy } : { x: p.x, y: p.y });
   if (Math.hypot(dx, dy) < 1e-8) return result;
-  if (origVerts.size === 0 || origVerts.size >= basePoints.length) return result;
+  if (movableVerts.size === 0 || movableVerts.size >= basePoints.length) return result;
 
   // Строим список смежности для текущего графа стен
   const adj = new Map();
@@ -133,10 +145,10 @@ export function computeConstrainedTransformPoints(basePoints, origVerts, dx, dy)
 
   // Для каждой перемещаемой точки собираем ограничивающие прямые (направления смежных неподвижных стен с 🔒)
   const constraintLines = new Map();
-  origVerts.forEach(vi => {
+  movableVerts.forEach(vi => {
     const nbrs = adj.get(vi) || [];
-    const fixedNbrs = nbrs.filter(n => !origVerts.has(n));
-    const movedNbrs = nbrs.filter(n => origVerts.has(n));
+    const fixedNbrs = nbrs.filter(n => !movableVerts.has(n));
+    const movedNbrs = nbrs.filter(n => movableVerts.has(n));
     const lines = [];
     fixedNbrs.forEach(fn => {
       const pf = basePoints[fn], pm = basePoints[vi];
@@ -154,7 +166,7 @@ export function computeConstrainedTransformPoints(basePoints, origVerts, dx, dy)
   });
 
   if (constraintLines.size === 0) {
-    return enforceLockedEdgesTransform(basePoints, result, origVerts, constraintLines);
+    return enforceLockedEdgesTransform(basePoints, result, movableVerts, constraintLines);
   }
 
   const intersectLines = (p1, d1x, d1y, p2, d2x, d2y) => {
@@ -180,9 +192,9 @@ export function computeConstrainedTransformPoints(basePoints, origVerts, dx, dy)
     return false;
   };
 
-  // Проходимся по каждой компоненте связности внутри origVerts
+  // Проходимся по каждой компоненте связности внутри movableVerts
   const visited = new Set();
-  origVerts.forEach(startV => {
+  movableVerts.forEach(startV => {
     if (visited.has(startV)) return;
     const comp = [];
     const queue = [startV];
@@ -191,7 +203,7 @@ export function computeConstrainedTransformPoints(basePoints, origVerts, dx, dy)
       const cur = queue.shift();
       comp.push(cur);
       (adj.get(cur) || []).forEach(n => {
-        if (origVerts.has(n) && !visited.has(n)) { visited.add(n); queue.push(n); }
+        if (movableVerts.has(n) && !visited.has(n)) { visited.add(n); queue.push(n); }
       });
     }
 
@@ -220,7 +232,7 @@ export function computeConstrainedTransformPoints(basePoints, origVerts, dx, dy)
       }
       const line = lines[0];
       const shiftedPt = { x: basePoints[v].x + dx, y: basePoints[v].y + dy };
-      const movedNbrs = (adj.get(v) || []).filter(n => origVerts.has(n));
+      const movedNbrs = (adj.get(v) || []).filter(n => movableVerts.has(n));
       if (movedNbrs.length > 0) {
         const m2 = movedNbrs[0];
         const ex = basePoints[m2].x - basePoints[v].x;
@@ -249,7 +261,7 @@ export function computeConstrainedTransformPoints(basePoints, origVerts, dx, dy)
     }
   });
 
-  return enforceLockedEdgesTransform(basePoints, result, origVerts, constraintLines);
+  return enforceLockedEdgesTransform(basePoints, result, movableVerts, constraintLines);
 }
 
 export function commitTransformOp() {

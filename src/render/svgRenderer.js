@@ -8,7 +8,7 @@ import { state } from '../state.js';
 import { openBasePopover, openWallPopover } from '../ui/popovers.js';
 import { computeConstrainedTransformPoints, updateLiveLengthBar, updateSelectionBars } from '../ui/sync.js';
 import { fmtAngle, fmtLen, getLocalScreen, getSvgSize, screenToWorld, worldToScreen } from '../utils/format.js';
-import { getEffectiveEdgeLength, isAngleLocked, isEdgeFictActive, isEdgeLocked, toggleAngleLock } from '../utils/locks.js';
+import { getEffectiveEdgeLength, isAngleLocked, isEdgeFictActive, isEdgeLocked, isVertexLocked, toggleAngleLock } from '../utils/locks.js';
 import { edgePairKey, vertexLabel } from '../utils/math.js';
 import { appendPillLabel, getEdgeDegree, svgEl } from '../utils/svg.js';
 
@@ -901,6 +901,7 @@ export function renderVertices() {
     const isTracked = state.mode === 'draw' && state.trackedVertices.includes(idx);
     const isFree = getEdgeDegree(idx) === 0;
     const angLocked = isAngleLocked(idx);
+    const ptLocked = isVertexLocked(idx);
 
     const g = svgEl('g', { class: 'vertex-group', 'data-vidx': idx });
 
@@ -910,6 +911,12 @@ export function renderVertices() {
         stroke: '#38bdf8', 'stroke-width': 2.2, class: 'pulse-ring',
       }));
     }
+    if (ptLocked) {
+      g.appendChild(svgEl('circle', {
+        cx: s.x, cy: s.y, r: 10.5, fill: 'none',
+        stroke: '#ef4444', 'stroke-width': 1.8, 'stroke-dasharray': '3 2', opacity: 0.9,
+      }));
+    }
     if (isTracked) {
       g.appendChild(svgEl('path', {
         d: `M${s.x - 10},${s.y}H${s.x + 10}M${s.x},${s.y - 10}V${s.y + 10}`,
@@ -917,20 +924,27 @@ export function renderVertices() {
       }));
     }
 
-    const fillCol = isSel ? '#38bdf8' : (isFree ? '#f59e0b' : (dark ? '#0f172a' : '#ffffff'));
-    const strokeCol = isActive ? '#38bdf8' : (isSel ? '#0284c7' : (angLocked ? '#fbbf24' : (dark ? '#f8fafc' : '#0f172a')));
+    const fillCol = ptLocked ? '#ef4444' : (isSel ? '#38bdf8' : (isFree ? '#f59e0b' : (dark ? '#0f172a' : '#ffffff')));
+    const strokeCol = isActive ? '#38bdf8' : (isSel ? '#0284c7' : (ptLocked ? (dark ? '#fecaca' : '#7f1d1d') : (angLocked ? '#fbbf24' : (dark ? '#f8fafc' : '#0f172a'))));
 
     g.appendChild(svgEl('circle', { cx: s.x, cy: s.y, r: 13, fill: 'transparent' })); // Увеличенная зона тапа
     g.appendChild(svgEl('circle', {
-      cx: s.x, cy: s.y, r: isSel || isActive ? 6.5 : 5.5,
+      cx: s.x, cy: s.y, r: isSel || isActive || ptLocked ? 6.5 : 5.5,
       fill: fillCol, stroke: strokeCol, 'stroke-width': 2.4,
     }));
+    if (ptLocked) {
+      g.appendChild(svgEl('circle', {
+        cx: s.x, cy: s.y, r: 2,
+        fill: '#ffffff', style: 'pointer-events:none;',
+      }));
+    }
+    const labelTxt = ptLocked ? `📌${vertexLabel(idx)}` : vertexLabel(idx);
     g.appendChild(svgEl('text', {
-      x: s.x, y: s.y - 12, 'text-anchor': 'middle',
-      fill: isSel ? '#38bdf8' : (dark ? '#e2e8f0' : '#0f172a'),
+      x: s.x, y: s.y - (ptLocked ? 14 : 12), 'text-anchor': 'middle',
+      fill: ptLocked ? (dark ? '#fca5a5' : '#b91c1c') : (isSel ? '#38bdf8' : (dark ? '#e2e8f0' : '#0f172a')),
       'font-size': 11.5, 'font-weight': '700', class: 'svg-text-halo',
       style: 'pointer-events:none;',
-    }, vertexLabel(idx)));
+    }, labelTxt));
 
     el.layerVertices.appendChild(g);
   });

@@ -16,7 +16,7 @@ import { maState, openManualAnglesModal, renderManualAnglesTable, renderManualPr
 import { closeBasePopover, closeWallPopover, openBasePopover, openWallPopover, syncWallDirButtons, updateBasePopoverPreview, updateWallPopoverPreview } from './popovers.js';
 import { commitTransformOp, startTransformOp, syncToolbarUI, updateSelectionBars } from './sync.js';
 import { fmtLen, getLocalScreen, parseUnitToMeters, screenToWorld, worldToScreen } from '../utils/format.js';
-import { clearAllLocks, createLockedDragSnapshot, isEdgeLocked, solveLockedEdgesDrag, toggleEdgeLock } from '../utils/locks.js';
+import { clearAllLocks, createLockedDragSnapshot, isEdgeLocked, isVertexLocked, solveLockedEdgesDrag, toggleEdgeLock } from '../utils/locks.js';
 import { edgePairKey, safeEvalMath, sanitizeCopyExpr, vertexLabel } from '../utils/math.js';
 import { findEdgeNearScreen, findVertexNearScreen, getEdgeDegree, isEdgeExists } from '../utils/svg.js';
 import { copyText, showToast } from '../utils/ui.js';
@@ -81,6 +81,7 @@ export function bindEvents() {
     state.edges = [];
     state.lockedEdges.clear();
     state.lockedAngles.clear();
+    state.lockedVertices.clear();
     state.fictEdges = {};
     state.manualBases = {};
     state.customMeasures = [];
@@ -107,6 +108,7 @@ export function bindEvents() {
     state.edges = p.edges;
     state.lockedEdges.clear();
     state.lockedAngles.clear();
+    state.lockedVertices.clear();
     state.fictEdges = {};
     state.manualBases = {};
     state.customMeasures = [];
@@ -235,6 +237,22 @@ export function bindEvents() {
   // Выделение AutoCAD: Stretch / Move / Dissolve / Delete
   el.btnStretchSel.addEventListener('click', () => startTransformOp('stretch'));
   el.btnMoveSel.addEventListener('click', () => startTransformOp('move'));
+  if (el.btnPinSel) {
+    el.btnPinSel.addEventListener('click', () => {
+      const verts = Array.from(state.selectedVertices);
+      if (verts.length === 0) return;
+      const allPinned = verts.every(v => isVertexLocked(v));
+      if (allPinned) {
+        verts.forEach(v => state.lockedVertices.delete(v));
+        showToast(verts.length === 1 ? `Точка ${vertexLabel(verts[0])} откреплена` : `Откреплено точек: ${verts.length}`);
+      } else {
+        verts.forEach(v => state.lockedVertices.add(v));
+        showToast(verts.length === 1 ? `📌 Точка ${vertexLabel(verts[0])} закреплена` : `📌 Закреплено точек: ${verts.length}`);
+      }
+      pushHistory();
+      recalcAndRender();
+    });
+  }
   el.btnDissolveSel.addEventListener('click', () => {
     const list = Array.from(state.selectedVertices).filter(v => getEdgeDegree(v) === 2);
     if (list.length > 0) dissolveVertex(list[0]);
@@ -383,6 +401,7 @@ export function bindEvents() {
     }
     state.lockedEdges.clear();
     state.lockedAngles.clear();
+    state.lockedVertices.clear();
     state.fictEdges = {};
     state.manualBases = {};
     state.customMeasures = [];
@@ -625,6 +644,14 @@ export function bindEvents() {
         renderAll();
         return;
       }
+      if (isVertexLocked(vHit)) {
+        state.selectedEdges.clear();
+        state.selectedVertices.clear();
+        state.selectedVertices.add(vHit);
+        renderAll();
+        showToast(`📌 Точка ${vertexLabel(vHit)} закреплена — нажмите «Открепить», чтобы двигать`);
+        return;
+      }
       isDraggingVertex = true;
       dragVertexIdx = vHit;
       dragMoved = false;
@@ -706,7 +733,7 @@ export function bindEvents() {
         if (u === dragVertexIdx) lockedNbrs.push({ n: v, len: GEO.dist(state.points[u], state.points[v]) });
         else if (v === dragVertexIdx) lockedNbrs.push({ n: u, len: GEO.dist(state.points[u], state.points[v]) });
       });
-      if (dragLockedSnapshot && (lockedNbrs.length >= 2 || dragLockedSnapshot.angConstraints.length > 0)) {
+      if (dragLockedSnapshot && (lockedNbrs.length >= 2 || dragLockedSnapshot.angConstraints.length > 0 || dragLockedSnapshot.hasPinned)) {
         const solved = solveLockedEdgesDrag(dragLockedSnapshot, { x: nx, y: ny }, state.points);
         if (solved.maxError > 0.05) return;
         let movedActually = false;

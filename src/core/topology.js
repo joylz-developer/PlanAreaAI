@@ -91,6 +91,10 @@ export function remapAllMeta(oldToNew) {
   state.lockedAngles.forEach(a => { const na = oldToNew[a]; if (na >= 0) nLockA.add(na); });
   state.lockedAngles = nLockA;
 
+  const nLockV = new Set();
+  state.lockedVertices.forEach(v => { const nv = oldToNew[v]; if (nv >= 0) nLockV.add(nv); });
+  state.lockedVertices = nLockV;
+
   const nFict = {};
   Object.entries(state.fictEdges).forEach(([k, val]) => {
     const [a, b] = k.split('_').map(Number);

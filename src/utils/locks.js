@@ -22,9 +22,18 @@ export function toggleAngleLock(vIdx) {
   recalcAndRender();
   showToast(state.lockedAngles.has(vIdx) ? `🔒 Угол ${vertexLabel(vIdx)} закреплён` : `🔓 Закрепление угла ${vertexLabel(vIdx)} снято`);
 }
+export function isVertexLocked(vIdx) { return state.lockedVertices.has(vIdx); }
+export function toggleVertexLock(vIdx) {
+  if (state.lockedVertices.has(vIdx)) state.lockedVertices.delete(vIdx);
+  else state.lockedVertices.add(vIdx);
+  pushHistory();
+  recalcAndRender();
+  showToast(state.lockedVertices.has(vIdx) ? `📌 Точка ${vertexLabel(vIdx)} закреплена` : `Точка ${vertexLabel(vIdx)} откреплена`);
+}
 export function clearAllLocks() {
   state.lockedEdges.clear();
   state.lockedAngles.clear();
+  state.lockedVertices.clear();
   pushHistory();
   recalcAndRender();
   showToast('Все закрепления сняты');
@@ -137,6 +146,7 @@ function projectDistance(pts, u, v, targetLen, wU, wV) {
 // Снимок исходных длин закреплённых рёбер и хорд закреплённых углов на pointerdown,
 // чтобы исключить накопление погрешности за десятки кадров перетаскивания.
 export function createLockedDragSnapshot(dragIdx) {
+  if (isVertexLocked(dragIdx)) return null;
   const lockedAdj = buildLockedAdjacency();
   if (!lockedAdj.has(dragIdx)) return null;
 
@@ -155,20 +165,34 @@ export function createLockedDragSnapshot(dragIdx) {
     });
   }
 
-  // Якорь — наиболее удалённая от dragIdx вершина компоненты (по числу рёбер, затем по расстоянию)
-  let anchor = dragIdx;
-  let bestHops = -1;
-  let bestDist = -1;
+  // Если в компоненте есть закреплённые точки 📌 — якорями становятся именно они.
+  // Иначе якорь — наиболее удалённая от dragIdx вершина компоненты.
+  const pinnedInComp = new Set();
   compSet.forEach(vi => {
-    if (vi === dragIdx) return;
-    const hops = distHops.get(vi);
-    const euclid = GEO.dist(state.points[dragIdx], state.points[vi]);
-    if (hops > bestHops || (hops === bestHops && euclid > bestDist + 1e-9)) {
-      bestHops = hops;
-      bestDist = euclid;
-      anchor = vi;
-    }
+    if (isVertexLocked(vi)) pinnedInComp.add(vi);
   });
+
+  let anchor = dragIdx;
+  let anchors;
+  const hasPinned = pinnedInComp.size > 0;
+  if (hasPinned) {
+    anchors = pinnedInComp;
+    anchor = Array.from(pinnedInComp)[0];
+  } else {
+    let bestHops = -1;
+    let bestDist = -1;
+    compSet.forEach(vi => {
+      if (vi === dragIdx) return;
+      const hops = distHops.get(vi);
+      const euclid = GEO.dist(state.points[dragIdx], state.points[vi]);
+      if (hops > bestHops || (hops === bestHops && euclid > bestDist + 1e-9)) {
+        bestHops = hops;
+        bestDist = euclid;
+        anchor = vi;
+      }
+    });
+    anchors = new Set([anchor]);
+  }
 
   const compEdges = [];
   state.edges.forEach(([u, v]) => {
@@ -183,6 +207,8 @@ export function createLockedDragSnapshot(dragIdx) {
   return {
     dragIdx,
     anchor,
+    anchors,
+    hasPinned,
     comp: Array.from(compSet),
     compEdges,
     angConstraints,
@@ -194,13 +220,14 @@ export function createLockedDragSnapshot(dragIdx) {
 // фаза 2 отпускает dragIdx, чтобы все длины и закреплённые углы остались точными.
 export function solveLockedEdgesDrag(snap, target, currentPoints = state.points) {
   const pts = currentPoints.map(p => ({ x: p.x, y: p.y }));
+  if (snap.anchors && snap.anchors.has(snap.dragIdx)) return { points: pts, maxError: 0 };
   pts[snap.dragIdx] = { x: target.x, y: target.y };
 
   const allConstraints = snap.compEdges.concat(snap.angConstraints);
   const compWeights = (fixDrag) => {
     const w = new Map();
     snap.comp.forEach(vi => {
-      if (vi === snap.anchor) w.set(vi, 0);
+      if (snap.anchors ? snap.anchors.has(vi) : vi === snap.anchor) w.set(vi, 0);
       else if (fixDrag && vi === snap.dragIdx) w.set(vi, 0);
       else w.set(vi, 1);
     });
@@ -231,11 +258,11 @@ export function solveLockedEdgesDrag(snap, target, currentPoints = state.points)
 }
 
 // Ограничивает перемещение/растяжение (Move/Stretch) закреплёнными длинами рёбер.
-// Неперемещаемые вершины (!origVerts) остаются на месте (вес 0),
+// Неперемещаемые и закреплённые точки (!origVerts || isVertexLocked) остаются на месте (вес 0),
 // закреплённые углы (chord + constraintLines) сохраняются одновременно с длинами.
 export function enforceLockedEdgesTransform(basePoints, nextPts, origVerts, constraintLines = null) {
   if (!state.lockedEdges || state.lockedEdges.size === 0) return nextPts;
-  if (!origVerts || origVerts.size === 0 || origVerts.size >= basePoints.length) return nextPts;
+  if (!origVerts || origVerts.size === 0) return nextPts;
 
   const lockedAdj = buildLockedAdjacency();
   const edgeConstraints = [];
@@ -255,7 +282,7 @@ export function enforceLockedEdgesTransform(basePoints, nextPts, origVerts, cons
   const allConstraints = edgeConstraints.concat(angConstraints);
 
   const pts = nextPts.map(p => ({ x: p.x, y: p.y }));
-  const weightOf = (vi) => origVerts.has(vi) ? 1 : 0;
+  const weightOf = (vi) => (origVerts.has(vi) && !isVertexLocked(vi)) ? 1 : 0;
 
   const projectLines = () => {
     if (!constraintLines || constraintLines.size === 0) return 0;

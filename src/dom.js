@@ -69,6 +69,7 @@ export const el = {
   selCountBadge: document.getElementById('selCountBadge'),
   btnStretchSel: document.getElementById('btnStretchSel'),
   btnMoveSel: document.getElementById('btnMoveSel'),
+  btnPinSel: document.getElementById('btnPinSel'),
   btnDissolveSel: document.getElementById('btnDissolveSel'),
   btnDeleteSel: document.getElementById('btnDeleteSel'),
   btnClearSel: document.getElementById('btnClearSel'),

@@ -4,7 +4,7 @@ import { GEO } from '../geometry/core.js';
 import { state } from '../state.js';
 import { closeWallPopover } from '../ui/popovers.js';
 import { fmtAngle, fmtLen } from '../utils/format.js';
-import { isAngleLocked, isEdgeLocked } from '../utils/locks.js';
+import { isAngleLocked, isEdgeLocked, isVertexLocked } from '../utils/locks.js';
 import { edgePairKey, vertexLabel } from '../utils/math.js';
 import { showToast } from '../utils/ui.js';
 
@@ -121,6 +121,16 @@ export function planWallEdit(edgeIdx, newLen, dir, detachMode) {
       if (movedVerts.has(vi)) {
         gaps.push({ from: state.points[vi], to: newPoints[vi], edgeIdx: -1, vIdx: vi, len: GEO.dist(state.points[vi], newPoints[vi]) });
       }
+    }
+  });
+
+  // Проверяем нарушения закреплённых точек 📌
+  movedVerts.forEach(vi => {
+    if (!isVertexLocked(vi)) return;
+    const shift = GEO.dist(state.points[vi], newPoints[vi]);
+    if (shift > 0.001) {
+      violations.push(`Точка ${vertexLabel(vi)} закреплена 📌 (сдвиг на ${fmtLen(shift)})`);
+      gaps.push({ from: state.points[vi], to: newPoints[vi], edgeIdx: -1, vIdx: vi, len: shift });
     }
   });
 

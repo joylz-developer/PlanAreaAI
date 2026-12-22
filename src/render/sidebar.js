@@ -10,7 +10,7 @@ import { state } from '../state.js';
 import { openBasePopover, openWallPopover } from '../ui/popovers.js';
 import { syncToolbarUI } from '../ui/sync.js';
 import { fmtAngle, fmtLen, fmtLenNum, worldToScreen } from '../utils/format.js';
-import { getEffectiveEdgeLength, isAngleLocked, isEdgeFictActive, isEdgeLocked, toggleAngleLock, toggleEdgeLock } from '../utils/locks.js';
+import { getEffectiveEdgeLength, isAngleLocked, isEdgeFictActive, isEdgeLocked, isVertexLocked, toggleAngleLock, toggleEdgeLock, toggleVertexLock } from '../utils/locks.js';
 import { edgePairKey, safeEvalMath, sanitizeCopyExpr, vertexLabel } from '../utils/math.js';
 import { getEdgeDegree, isEdgeExists } from '../utils/svg.js';
 import { copyText, showToast } from '../utils/ui.js';
@@ -28,7 +28,7 @@ export function renderSidebar() {
     el.statHolesSummary.classList.add('hidden');
   }
 
-  const lockCount = state.lockedEdges.size + state.lockedAngles.size;
+  const lockCount = state.lockedEdges.size + state.lockedAngles.size + state.lockedVertices.size;
   el.lockStatsPill.textContent = `Замки: ${lockCount}`;
   el.lockStatsPill.className = lockCount > 0
     ? 'inline-block mt-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
@@ -462,11 +462,13 @@ export function renderPointsWallsList() {
     state.points.forEach((p, i) => {
       const deg = getEdgeDegree(i);
       const angL = isAngleLocked(i);
+      const ptL = isVertexLocked(i);
       html += `
-        <div class="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-700/60 text-[11px]">
-          <span class="font-mono font-semibold text-slate-800 dark:text-slate-100">${vertexLabel(i)} <span class="font-normal text-slate-400">(${GEO.fmtDisp(p.x, 3)}; ${GEO.fmtDisp(p.y, 3)})</span></span>
+        <div class="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg ${ptL ? 'bg-rose-50/80 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800/70' : 'bg-slate-50 dark:bg-slate-800/50 border-slate-200/70 dark:border-slate-700/60'} border text-[11px]">
+          <span class="font-mono font-semibold ${ptL ? 'text-rose-700 dark:text-rose-300' : 'text-slate-800 dark:text-slate-100'}">${ptL ? '📌 ' : ''}${vertexLabel(i)} <span class="font-normal text-slate-400">(${GEO.fmtDisp(p.x, 3)}; ${GEO.fmtDisp(p.y, 3)})</span></span>
           <div class="flex items-center gap-0.5 shrink-0">
             <button type="button" data-pt-start="${i}" class="p-1 rounded hover:bg-sky-100 dark:hover:bg-sky-900/50 text-sky-600 dark:text-sky-400" title="Начать линию от ${vertexLabel(i)}">↗</button>
+            <button type="button" data-pt-pin="${i}" class="p-1 rounded hover:bg-rose-100 dark:hover:bg-rose-900/40 ${ptL ? 'opacity-100' : 'opacity-45 hover:opacity-100'}" title="${ptL ? 'Открепить точку' : 'Закрепить точку (неподвижная)'}">📌</button>
             <button type="button" data-pt-lock="${i}" class="p-1 rounded hover:bg-amber-100 dark:hover:bg-amber-900/40" title="Закрепить угол">${angL ? '🔒' : '🔓'}</button>
             ${deg === 2 ? `<button type="button" data-pt-dissolve="${i}" class="p-1 rounded hover:bg-amber-100 dark:hover:bg-amber-900/40 text-amber-600 dark:text-amber-400" title="Растворить точку (слить линии)">⇄</button>` : ''}
             <button type="button" data-pt-del="${i}" class="p-1 rounded hover:bg-rose-100 dark:hover:bg-rose-950/60 text-slate-400 hover:text-rose-500" title="Удалить точку">✕</button>
@@ -508,6 +510,7 @@ export function renderPointsWallsList() {
     syncToolbarUI();
     renderAll();
   }));
+  el.pointsWallsList.querySelectorAll('[data-pt-pin]').forEach(b => b.addEventListener('click', () => toggleVertexLock(Number(b.dataset.ptPin))));
   el.pointsWallsList.querySelectorAll('[data-pt-lock]').forEach(b => b.addEventListener('click', () => toggleAngleLock(Number(b.dataset.ptLock))));
   el.pointsWallsList.querySelectorAll('[data-pt-dissolve]').forEach(b => b.addEventListener('click', () => dissolveVertex(Number(b.dataset.ptDissolve))));
   el.pointsWallsList.querySelectorAll('[data-pt-del]').forEach(b => b.addEventListener('click', () => deleteVertex(Number(b.dataset.ptDel))));
