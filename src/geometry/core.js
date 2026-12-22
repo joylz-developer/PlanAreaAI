@@ -643,6 +643,43 @@ export const GEO = {
     if (sliced.length > 0) return GEO.optimizeAutoSections(sliced, mbLookup);
     return GEO.triangulate(pts, mbLookup);
   },
+  // Убирает коллинеарные точки (180° на прямой стене) только для расчёта разбиения,
+  // чтобы добавление вспомогательной точки на стену не перекраивало формулу и не создавало лишние GT₁/T₁.
+  stripCollinear(loopPts, mbLookup = null) {
+    if (!loopPts || loopPts.length <= 3) return loopPts;
+    const hasManualRef = (vIdx) => {
+      if (!mbLookup || vIdx < 0) return false;
+      for (const k of Object.keys(mbLookup)) {
+        const m = /^pair_(\d+)_(\d+)$/.exec(k);
+        if (!m) continue;
+        if (Number(m[1]) === vIdx || Number(m[2]) === vIdx) {
+          if (Number.isFinite(mbLookup[k]) && mbLookup[k] > 0.001) return true;
+        }
+      }
+      return false;
+    };
+    const pts = loopPts.slice();
+    let changed = true;
+    while (changed && pts.length > 3) {
+      changed = false;
+      for (let i = 0; i < pts.length; i++) {
+        const curr = pts[i];
+        if (hasManualRef(curr.vIdx)) continue;
+        const prev = pts[(i - 1 + pts.length) % pts.length];
+        const next = pts[(i + 1) % pts.length];
+        const span = GEO.dist(prev, next);
+        if (span < 1e-6) continue;
+        const perp = Math.abs(GEO.cross(prev, curr, next)) / span;
+        const dot = (curr.x - prev.x) * (next.x - prev.x) + (curr.y - prev.y) * (next.y - prev.y);
+        if (perp < 0.002 && dot >= -1e-4 && dot <= span * span + 1e-4) {
+          pts.splice(i, 1);
+          changed = true;
+          break;
+        }
+      }
+    }
+    return pts;
+  },
   // Строит контекст входных стен для сопоставления сегментов
   buildPolyContext(loopPts) {
     const n = loopPts.length;
@@ -652,7 +689,11 @@ export const GEO = {
       const u = p0.vIdx, v = p1.vIdx;
       const key = (u >= 0 && v >= 0) ? edgePairKey(u, v) : `e${i}`;
       const label = (u >= 0 && v >= 0) ? `${vertexLabel(u)}${vertexLabel(v)}` : `с${i + 1}`;
-      walls.push({ u, v, p0, p1, key, label, len: getEffectiveEdgeLength(u, v, GEO.dist(p0, p1)), geomLen: GEO.dist(p0, p1), isFict: isEdgeFictActive(u, v) });
+      const geomLen = GEO.dist(p0, p1);
+      const effSeg = getEffectiveSegmentLength(p0, p1);
+      const len = effSeg.hasFict ? effSeg.len : getEffectiveEdgeLength(u, v, geomLen);
+      const isFict = effSeg.hasFict || isEdgeFictActive(u, v);
+      walls.push({ u, v, p0, p1, key, label, len, geomLen, isFict });
     }
     return { walls, loopPts };
   },

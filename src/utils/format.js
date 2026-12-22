@@ -16,7 +16,7 @@ export function parseUnitToMeters(str) {
 }
 export function fmtLenNum(mVal) {
   const v = mVal * unitFactor();
-  if (state.unit === 'mm') return GEO.fmtDisp(Math.round(v * 10) / 10, 1);
+  if (state.unit === 'mm') return GEO.fmtDisp(Math.round(v), 0);
   if (state.unit === 'cm') return GEO.fmtDisp(v, 1);
   return GEO.fmtDisp(v, 3);
 }
