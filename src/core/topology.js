@@ -78,6 +78,58 @@ export function dissolveVertex(vIdx) {
   return true;
 }
 
+export function mergeVertices(fromIdx, intoIdx) {
+  if (fromIdx === intoIdx) return false;
+  if (!state.points[fromIdx] || !state.points[intoIdx]) return false;
+
+  const fromLabel = vertexLabel(fromIdx);
+  const intoLabel = vertexLabel(intoIdx);
+  const prevLoops = (state.computed && Array.isArray(state.computed.loops)) ? state.computed.loops.length : 0;
+
+  const oldToNew = [];
+  const newPoints = [];
+  state.points.forEach((p, i) => {
+    if (i === fromIdx) {
+      oldToNew.push(-1);
+    } else {
+      oldToNew.push(newPoints.length);
+      newPoints.push(p);
+    }
+  });
+  const newInto = oldToNew[intoIdx];
+  oldToNew[fromIdx] = newInto;
+
+  const seenEdges = new Set();
+  const nextEdges = [];
+  state.edges.forEach(([u, v]) => {
+    const nu = oldToNew[u], nv = oldToNew[v];
+    if (nu < 0 || nv < 0 || nu === nv) return;
+    const k = edgePairKey(nu, nv);
+    if (seenEdges.has(k)) return;
+    seenEdges.add(k);
+    nextEdges.push([nu, nv]);
+  });
+
+  remapAllMeta(oldToNew);
+  state.points = newPoints;
+  state.edges = nextEdges;
+  state.selectedVertices.clear();
+  state.selectedEdges.clear();
+  state.activeVertexIdx = -1;
+  state.connectStartIdx = -1;
+  state.mergeTargetIdx = -1;
+  state.closureMeta = null;
+  const cleared = clearExtraMeasuresOnGeometryChange();
+  pushHistory();
+  recalcAndRender();
+
+  const nextLoops = (state.computed && Array.isArray(state.computed.loops)) ? state.computed.loops.length : 0;
+  const closedNote = nextLoops > prevLoops ? ' — контур замкнут' : '';
+  const clearNote = cleared ? ' (доп. замеры сброшены)' : '';
+  showToast(`🔗 Точка ${fromLabel} соединена с ${intoLabel}${closedNote}${clearNote}`);
+  return true;
+}
+
 export function remapAllMeta(oldToNew) {
   const nLockE = new Set();
   state.lockedEdges.forEach(k => {

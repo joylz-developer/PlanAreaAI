@@ -902,9 +902,16 @@ export function renderVertices() {
     const isFree = getEdgeDegree(idx) === 0;
     const angLocked = isAngleLocked(idx);
     const ptLocked = isVertexLocked(idx);
+    const isMergeTarget = idx === state.mergeTargetIdx;
 
     const g = svgEl('g', { class: 'vertex-group', 'data-vidx': idx });
 
+    if (isMergeTarget) {
+      g.appendChild(svgEl('circle', {
+        cx: s.x, cy: s.y, r: 14, fill: 'rgba(16, 185, 129, 0.22)',
+        stroke: '#10b981', 'stroke-width': 2.4, class: 'pulse-ring',
+      }));
+    }
     if (isActive) {
       g.appendChild(svgEl('circle', {
         cx: s.x, cy: s.y, r: 9, fill: 'none',

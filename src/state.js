@@ -37,6 +37,7 @@ export const state = {
   lockedSectionIdx: -1,
   hoverEdgeIdx: -1,
   hoverVertexIdx: -1,
+  mergeTargetIdx: -1,
   hoverTrimInfo: null,
   selectedVertices: new Set(),
   selectedEdges: new Set(),

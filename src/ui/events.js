@@ -1,7 +1,7 @@
 import { applyTheme, clearExtraMeasuresOnGeometryChange, fitView, pushHistory, restoreHistory, saveLocal } from '../core/history.js';
 import { computeModel, recalcAndRender } from '../core/model.js';
 import { getDraftTargetPoint, getMeasureSnapPoint } from '../core/snapping.js';
-import { deleteSelected, dissolveVertex, removeEdgeAt, splitEdgeAt } from '../core/topology.js';
+import { deleteSelected, dissolveVertex, mergeVertices, removeEdgeAt, splitEdgeAt } from '../core/topology.js';
 import { applyTrim, computeTrimHover } from '../core/trim.js';
 import { applyBrokenWallPlan, applyWallLengthChange } from '../core/wallEdit.js';
 import { el } from '../dom.js';
@@ -721,8 +721,25 @@ export function bindEvents() {
 
     if (isDraggingVertex && dragVertexIdx >= 0) {
       dragMoved = true;
+      // Поиск ближайшей другой точки для смыкания (привязка в радиусе 16px)
+      let snapTarget = -1;
+      let bestSnapDist = 16;
+      state.points.forEach((p, idx) => {
+        if (idx === dragVertexIdx) return;
+        const sp = worldToScreen(p.x, p.y);
+        const d = Math.hypot(sp.x - local.x, sp.y - local.y);
+        if (d < bestSnapDist) {
+          bestSnapDist = d;
+          snapTarget = idx;
+        }
+      });
+      state.mergeTargetIdx = -1;
+
       let nx = mw.x, ny = mw.y;
-      if (state.snapGrid) {
+      if (snapTarget >= 0) {
+        nx = state.points[snapTarget].x;
+        ny = state.points[snapTarget].y;
+      } else if (state.snapGrid) {
         nx = Math.round(nx / state.gridStep) * state.gridStep;
         ny = Math.round(ny / state.gridStep) * state.gridStep;
       }
@@ -733,9 +750,14 @@ export function bindEvents() {
         if (u === dragVertexIdx) lockedNbrs.push({ n: v, len: GEO.dist(state.points[u], state.points[v]) });
         else if (v === dragVertexIdx) lockedNbrs.push({ n: u, len: GEO.dist(state.points[u], state.points[v]) });
       });
+      const mergeTol = Math.max(0.05, 14 / Math.max(1, state.view.zoom));
       if (dragLockedSnapshot && (lockedNbrs.length >= 2 || dragLockedSnapshot.angConstraints.length > 0 || dragLockedSnapshot.hasPinned)) {
         const solved = solveLockedEdgesDrag(dragLockedSnapshot, { x: nx, y: ny }, state.points);
         if (solved.maxError > 0.05) return;
+        if (snapTarget >= 0 && GEO.dist(solved.points[dragVertexIdx], state.points[snapTarget]) <= mergeTol) {
+          state.mergeTargetIdx = snapTarget;
+          solved.points[dragVertexIdx] = { x: state.points[snapTarget].x, y: state.points[snapTarget].y };
+        }
         let movedActually = false;
         for (const vi of dragLockedSnapshot.comp) {
           const prevPt = state.points[vi];
@@ -757,9 +779,17 @@ export function bindEvents() {
           ce => (ce.u === dragVertexIdx && ce.v === nbr.n) || (ce.v === dragVertexIdx && ce.u === nbr.n)
         );
         const c = state.points[nbr.n], r = snapEdge ? snapEdge.len : nbr.len;
-        const d = Math.hypot(nx - c.x, ny - c.y) || 1;
-        nx = c.x + ((nx - c.x) / d) * r;
-        ny = c.y + ((ny - c.y) / d) * r;
+        if (snapTarget >= 0 && snapTarget !== nbr.n && Math.abs(GEO.dist(c, state.points[snapTarget]) - r) <= mergeTol) {
+          nx = state.points[snapTarget].x;
+          ny = state.points[snapTarget].y;
+          state.mergeTargetIdx = snapTarget;
+        } else {
+          const d = Math.hypot(nx - c.x, ny - c.y) || 1;
+          nx = c.x + ((nx - c.x) / d) * r;
+          ny = c.y + ((ny - c.y) / d) * r;
+        }
+      } else if (snapTarget >= 0) {
+        state.mergeTargetIdx = snapTarget;
       }
       const prevPt = state.points[dragVertexIdx];
       const movedActually = prevPt && Math.hypot(nx - prevPt.x, ny - prevPt.y) > 1e-5;
@@ -816,9 +846,18 @@ export function bindEvents() {
       state.transformOp.dragging = false;
     }
     if (isDraggingVertex) {
+      const fromIdx = dragVertexIdx;
+      const intoIdx = state.mergeTargetIdx;
       isDraggingVertex = false;
       dragVertexIdx = -1;
       dragLockedSnapshot = null;
+      state.mergeTargetIdx = -1;
+      if (intoIdx >= 0 && intoIdx !== fromIdx && state.points[fromIdx] && state.points[intoIdx]) {
+        dragMoved = false;
+        dragClearedMeasures = false;
+        mergeVertices(fromIdx, intoIdx);
+        return;
+      }
       if (dragMoved) pushHistory();
       if (dragClearedMeasures) showToast('Доп. замеры удалены — геометрия изменена');
       dragMoved = false;
