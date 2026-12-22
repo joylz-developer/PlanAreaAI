@@ -4,7 +4,7 @@ import { el } from '../dom.js';
 import { renderWallsAndDraft } from '../render/svgRenderer.js';
 import { state } from '../state.js';
 import { fmtLen, fmtLenNum, unitStr } from '../utils/format.js';
-import { isAngleLocked } from '../utils/locks.js';
+import { enforceLockedEdgesTransform, isAngleLocked } from '../utils/locks.js';
 import { vertexLabel } from '../utils/math.js';
 import { getConnectedComponent, getEdgeDegree } from '../utils/svg.js';
 import { showToast } from '../utils/ui.js';
@@ -153,7 +153,9 @@ export function computeConstrainedTransformPoints(basePoints, origVerts, dx, dy)
     if (lines.length > 0) constraintLines.set(vi, lines);
   });
 
-  if (constraintLines.size === 0) return result;
+  if (constraintLines.size === 0) {
+    return enforceLockedEdgesTransform(basePoints, result, origVerts, constraintLines);
+  }
 
   const intersectLines = (p1, d1x, d1y, p2, d2x, d2y) => {
     const det = d1x * d2y - d1y * d2x;
@@ -247,7 +249,7 @@ export function computeConstrainedTransformPoints(basePoints, origVerts, dx, dy)
     }
   });
 
-  return result;
+  return enforceLockedEdgesTransform(basePoints, result, origVerts, constraintLines);
 }
 
 export function commitTransformOp() {

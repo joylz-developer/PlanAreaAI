@@ -16,7 +16,7 @@ import { maState, openManualAnglesModal, renderManualAnglesTable, renderManualPr
 import { closeBasePopover, closeWallPopover, openBasePopover, openWallPopover, syncWallDirButtons, updateBasePopoverPreview, updateWallPopoverPreview } from './popovers.js';
 import { commitTransformOp, startTransformOp, syncToolbarUI, updateSelectionBars } from './sync.js';
 import { fmtLen, getLocalScreen, parseUnitToMeters, screenToWorld, worldToScreen } from '../utils/format.js';
-import { clearAllLocks, isEdgeLocked, toggleEdgeLock } from '../utils/locks.js';
+import { clearAllLocks, createLockedDragSnapshot, isEdgeLocked, solveLockedEdgesDrag, toggleEdgeLock } from '../utils/locks.js';
 import { edgePairKey, safeEvalMath, sanitizeCopyExpr, vertexLabel } from '../utils/math.js';
 import { findEdgeNearScreen, findVertexNearScreen, getEdgeDegree, isEdgeExists } from '../utils/svg.js';
 import { copyText, showToast } from '../utils/ui.js';
@@ -25,6 +25,7 @@ let isDraggingVertex = false;
 let dragVertexIdx = -1;
 let dragMoved = false;
 let dragClearedMeasures = false;
+let dragLockedSnapshot = null;
 let isPanning = false;
 let panStart = { x: 0, y: 0, cx: 0, cy: 0 };
 let rmbDownPos = null;
@@ -628,6 +629,7 @@ export function bindEvents() {
       dragVertexIdx = vHit;
       dragMoved = false;
       dragClearedMeasures = false;
+      dragLockedSnapshot = createLockedDragSnapshot(vHit);
       el.planSvg.setPointerCapture(e.pointerId);
       return;
     }
@@ -704,19 +706,33 @@ export function bindEvents() {
         if (u === dragVertexIdx) lockedNbrs.push({ n: v, len: GEO.dist(state.points[u], state.points[v]) });
         else if (v === dragVertexIdx) lockedNbrs.push({ n: u, len: GEO.dist(state.points[u], state.points[v]) });
       });
+      if (dragLockedSnapshot && (lockedNbrs.length >= 2 || dragLockedSnapshot.angConstraints.length > 0)) {
+        const solved = solveLockedEdgesDrag(dragLockedSnapshot, { x: nx, y: ny }, state.points);
+        if (solved.maxError > 0.05) return;
+        let movedActually = false;
+        for (const vi of dragLockedSnapshot.comp) {
+          const prevPt = state.points[vi];
+          const nextPt = solved.points[vi];
+          if (prevPt && nextPt && Math.hypot(nextPt.x - prevPt.x, nextPt.y - prevPt.y) > 1e-5) {
+            movedActually = true;
+            break;
+          }
+        }
+        state.points = solved.points;
+        state.closureMeta = null;
+        if (movedActually && clearExtraMeasuresOnGeometryChange()) dragClearedMeasures = true;
+        recalcAndRender();
+        return;
+      }
       if (lockedNbrs.length === 1) {
-        const c = state.points[lockedNbrs[0].n], r = lockedNbrs[0].len;
+        const nbr = lockedNbrs[0];
+        const snapEdge = dragLockedSnapshot && dragLockedSnapshot.compEdges.find(
+          ce => (ce.u === dragVertexIdx && ce.v === nbr.n) || (ce.v === dragVertexIdx && ce.u === nbr.n)
+        );
+        const c = state.points[nbr.n], r = snapEdge ? snapEdge.len : nbr.len;
         const d = Math.hypot(nx - c.x, ny - c.y) || 1;
         nx = c.x + ((nx - c.x) / d) * r;
         ny = c.y + ((ny - c.y) / d) * r;
-      } else if (lockedNbrs.length >= 2) {
-        const c1 = state.points[lockedNbrs[0].n], r1 = lockedNbrs[0].len;
-        const c2 = state.points[lockedNbrs[1].n], r2 = lockedNbrs[1].len;
-        const hits = GEO.circleCircleIntersect(c1, r1, c2, r2);
-        if (hits.length > 0) {
-          const best = hits.reduce((a, b) => Math.hypot(a.x - nx, a.y - ny) < Math.hypot(b.x - nx, b.y - ny) ? a : b);
-          nx = best.x; ny = best.y;
-        } else return;
       }
       const prevPt = state.points[dragVertexIdx];
       const movedActually = prevPt && Math.hypot(nx - prevPt.x, ny - prevPt.y) > 1e-5;
@@ -775,6 +791,7 @@ export function bindEvents() {
     if (isDraggingVertex) {
       isDraggingVertex = false;
       dragVertexIdx = -1;
+      dragLockedSnapshot = null;
       if (dragMoved) pushHistory();
       if (dragClearedMeasures) showToast('Доп. замеры удалены — геометрия изменена');
       dragMoved = false;
