@@ -627,7 +627,14 @@ export const GEO = {
       const horiz1 = Math.abs(pts[1].y - pts[2].y) < 0.005 && Math.abs(pts[3].y - pts[0].y) < 0.005;
       if (horiz0 || horiz1) {
         const bPts = horiz0 ? pts : [pts[1], pts[2], pts[3], pts[0]];
-        return [{ type: 'trapezoid', name: 'Трапеция', pts: bPts.slice(), area: Math.abs(GEO.signedArea(bPts)) }];
+        const botDx = Math.abs(bPts[1].x - bPts[0].x);
+        const topDx = Math.abs(bPts[2].x - bPts[3].x);
+        const slantX = Math.abs(bPts[3].x - bPts[0].x);
+        const area4 = Math.abs(GEO.signedArea(bPts));
+        if (Math.abs(botDx - topDx) < 0.005 && slantX > 0.005) {
+          return [{ type: 'parallelogram', name: 'Параллелограмм', pts: bPts.slice(), area: area4 }];
+        }
+        return [{ type: 'trapezoid', name: 'Трапеция', pts: bPts.slice(), area: area4 }];
       }
       // Иначе умная триангуляция с приоритетом прямого угла!
       return GEO.triangulate(pts, mbLookup);
@@ -1266,6 +1273,13 @@ export const GEO = {
         h = c2;
         hExprSym = 'h = c₂';
         xFormulaText = `прямоугольная трапеция, высота равна ${eRight.name}`;
+      } else if (Math.abs(diff) <= 0.005) {
+        // Равные параллельные основания (параллелограмм): проекция x₁ берётся из смещения боковой стороны, а не (a−b)/2 = 0
+        x1 = x1Geom; x2 = x2Geom;
+        const h2 = c1 * c1 - x1 * x1;
+        if (h2 < -1e-4) { geomInvalid = true; h = 0; }
+        else h = Math.sqrt(Math.max(0, h2));
+        xFormulaText = `x₁ = ${GEO.fmtDisp(x1, 3)} м (смещение боковой стороны)`;
       } else if (isIsosceles) {
         x1 = Math.abs(diff) * 0.5;
         x2 = x1;
@@ -1303,7 +1317,7 @@ export const GEO = {
             subBody: `0,5 · (${aD} + ${bD}) · ${c2D}`,
           };
         }
-        if (isIsosceles) {
+        if (isIsosceles && Math.abs(diff) > 0.005) {
           return {
             sym: 'S = 0,5 · (a + b) · h',
             copyExpr: `0.5 * (${aC} + ${bC}) * sqrt(${c1C}*${c1C} - ((${aC}-${bC})/2)*((${aC}-${bC})/2))`,
