@@ -440,6 +440,8 @@ export function bindEvents() {
     if (state.transformOp) {
       state.transformOp.dragging = true;
       state.transformOp.dragStartWorld = mw;
+      state.transformOp.dragStartDx = state.transformOp.dx;
+      state.transformOp.dragStartDy = state.transformOp.dy;
       return;
     }
 
@@ -675,8 +677,8 @@ export function bindEvents() {
     }
 
     if (state.transformOp && state.transformOp.dragging) {
-      let dx = mw.x - state.transformOp.dragStartWorld.x;
-      let dy = mw.y - state.transformOp.dragStartWorld.y;
+      let dx = (state.transformOp.dragStartDx || 0) + (mw.x - state.transformOp.dragStartWorld.x);
+      let dy = (state.transformOp.dragStartDy || 0) + (mw.y - state.transformOp.dragStartWorld.y);
       if (state.snapGrid) {
         dx = Math.round(dx / state.gridStep) * state.gridStep;
         dy = Math.round(dy / state.gridStep) * state.gridStep;

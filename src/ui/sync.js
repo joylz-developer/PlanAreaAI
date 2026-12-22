@@ -4,6 +4,7 @@ import { el } from '../dom.js';
 import { renderWallsAndDraft } from '../render/svgRenderer.js';
 import { state } from '../state.js';
 import { fmtLen, fmtLenNum, unitStr } from '../utils/format.js';
+import { isAngleLocked } from '../utils/locks.js';
 import { vertexLabel } from '../utils/math.js';
 import { getConnectedComponent, getEdgeDegree } from '../utils/svg.js';
 import { showToast } from '../utils/ui.js';
@@ -113,17 +114,160 @@ export function startTransformOp(kind) {
   renderWallsAndDraft();
 }
 
+// Вычисляет новые координаты точек для Stretch / Move с учётом закреплённых углов 🔒.
+// Если перемещаемая линия смежна с закреплённым углом (на своём или соседнем узле),
+// её концы скользят вдоль направлений закреплённых смежных стен, сохраняя углы точными.
+export function computeConstrainedTransformPoints(basePoints, origVerts, dx, dy) {
+  const result = basePoints.map((p, i) => origVerts.has(i) ? { x: p.x + dx, y: p.y + dy } : { x: p.x, y: p.y });
+  if (Math.hypot(dx, dy) < 1e-8) return result;
+  if (origVerts.size === 0 || origVerts.size >= basePoints.length) return result;
+
+  // Строим список смежности для текущего графа стен
+  const adj = new Map();
+  state.edges.forEach(([u, v]) => {
+    if (!adj.has(u)) adj.set(u, []);
+    if (!adj.has(v)) adj.set(v, []);
+    adj.get(u).push(v);
+    adj.get(v).push(u);
+  });
+
+  // Для каждой перемещаемой точки собираем ограничивающие прямые (направления смежных неподвижных стен с 🔒)
+  const constraintLines = new Map();
+  origVerts.forEach(vi => {
+    const nbrs = adj.get(vi) || [];
+    const fixedNbrs = nbrs.filter(n => !origVerts.has(n));
+    const movedNbrs = nbrs.filter(n => origVerts.has(n));
+    const lines = [];
+    fixedNbrs.forEach(fn => {
+      const pf = basePoints[fn], pm = basePoints[vi];
+      if (!pf || !pm) return;
+      const vx = pm.x - pf.x, vy = pm.y - pf.y;
+      const len = Math.hypot(vx, vy);
+      if (len < 1e-6) return;
+      const angleAtFixed = isAngleLocked(fn);
+      const angleAtMoved = isAngleLocked(vi) && movedNbrs.length > 0;
+      if (angleAtFixed || angleAtMoved) {
+        lines.push({ p: pf, dx: vx / len, dy: vy / len, fn });
+      }
+    });
+    if (lines.length > 0) constraintLines.set(vi, lines);
+  });
+
+  if (constraintLines.size === 0) return result;
+
+  const intersectLines = (p1, d1x, d1y, p2, d2x, d2y) => {
+    const det = d1x * d2y - d1y * d2x;
+    if (Math.abs(det) < 1e-4) return null;
+    const rx = p2.x - p1.x, ry = p2.y - p1.y;
+    const t = (rx * d2y - ry * d2x) / det;
+    return { x: p1.x + d1x * t, y: p1.y + d1y * t };
+  };
+
+  const projectOntoLine = (pt, line) => {
+    const t = (pt.x - line.p.x) * line.dx + (pt.y - line.p.y) * line.dy;
+    return { x: line.p.x + line.dx * t, y: line.p.y + line.dy * t };
+  };
+
+  const hasNonParallelLines = (lines) => {
+    if (lines.length < 2) return false;
+    for (let i = 0; i < lines.length; i++) {
+      for (let j = i + 1; j < lines.length; j++) {
+        if (Math.abs(lines[i].dx * lines[j].dy - lines[i].dy * lines[j].dx) > 1e-3) return true;
+      }
+    }
+    return false;
+  };
+
+  // Проходимся по каждой компоненте связности внутри origVerts
+  const visited = new Set();
+  origVerts.forEach(startV => {
+    if (visited.has(startV)) return;
+    const comp = [];
+    const queue = [startV];
+    visited.add(startV);
+    while (queue.length) {
+      const cur = queue.shift();
+      comp.push(cur);
+      (adj.get(cur) || []).forEach(n => {
+        if (origVerts.has(n) && !visited.has(n)) { visited.add(n); queue.push(n); }
+      });
+    }
+
+    const constrainedInComp = comp.filter(v => constraintLines.has(v));
+    if (constrainedInComp.length === 0) return;
+
+    // 1) Одна точка (без смежных перемещаемых вершин)
+    if (comp.length === 1) {
+      const v = comp[0];
+      const lines = constraintLines.get(v);
+      if (hasNonParallelLines(lines)) {
+        result[v] = { x: basePoints[v].x, y: basePoints[v].y };
+      } else {
+        result[v] = projectOntoLine({ x: basePoints[v].x + dx, y: basePoints[v].y + dy }, lines[0]);
+      }
+      return;
+    }
+
+    // 2) Перемещение линии (или цепочки вершин)
+    const resolved = new Map();
+    constrainedInComp.forEach(v => {
+      const lines = constraintLines.get(v);
+      if (hasNonParallelLines(lines)) {
+        resolved.set(v, { x: basePoints[v].x, y: basePoints[v].y });
+        return;
+      }
+      const line = lines[0];
+      const shiftedPt = { x: basePoints[v].x + dx, y: basePoints[v].y + dy };
+      const movedNbrs = (adj.get(v) || []).filter(n => origVerts.has(n));
+      if (movedNbrs.length > 0) {
+        const m2 = movedNbrs[0];
+        const ex = basePoints[m2].x - basePoints[v].x;
+        const ey = basePoints[m2].y - basePoints[v].y;
+        const elen = Math.hypot(ex, ey);
+        if (elen > 1e-6) {
+          const hit = intersectLines(shiftedPt, ex / elen, ey / elen, line.p, line.dx, line.dy);
+          if (hit) { resolved.set(v, hit); return; }
+        }
+      }
+      resolved.set(v, projectOntoLine(shiftedPt, line));
+    });
+
+    resolved.forEach((pt, v) => { result[v] = pt; });
+
+    // Для свободных вершин той же компоненты сохраняем форму/длину перемещаемой линии:
+    // сдвигаем их на тот же вектор, что и ближайшая ограниченная вершина.
+    const unconstrained = comp.filter(v => !resolved.has(v));
+    if (unconstrained.length > 0 && resolved.size > 0) {
+      const refV = constrainedInComp[0];
+      const cdx = result[refV].x - basePoints[refV].x;
+      const cdy = result[refV].y - basePoints[refV].y;
+      unconstrained.forEach(v => {
+        result[v] = { x: basePoints[v].x + cdx, y: basePoints[v].y + cdy };
+      });
+    }
+  });
+
+  return result;
+}
+
 export function commitTransformOp() {
   if (!state.transformOp) return;
   const { basePoints, origVerts, dx, dy, kind } = state.transformOp;
   if (Math.hypot(dx, dy) > 1e-6) {
-    state.points = basePoints.map((p, i) => origVerts.has(i) ? { x: p.x + dx, y: p.y + dy } : p);
-    state.closureMeta = null;
-    const isRigidMoveAll = kind === 'move' && origVerts.size === state.points.length;
-    const cleared = isRigidMoveAll ? false : clearExtraMeasuresOnGeometryChange();
-    pushHistory();
-    const baseMsg = kind === 'stretch' ? `↔ Растянуто на (${fmtLen(dx)}; ${fmtLen(dy)})` : `✥ Перемещено на (${fmtLen(dx)}; ${fmtLen(dy)})`;
-    showToast(cleared ? `${baseMsg} · доп. замеры сброшены` : baseMsg);
+    const nextPts = computeConstrainedTransformPoints(basePoints, origVerts, dx, dy);
+    const actuallyMoved = nextPts.some((p, i) => Math.hypot(p.x - basePoints[i].x, p.y - basePoints[i].y) > 1e-6);
+    if (actuallyMoved) {
+      state.points = nextPts;
+      state.closureMeta = null;
+      const isRigidMoveAll = kind === 'move' && origVerts.size === state.points.length;
+      const cleared = isRigidMoveAll ? false : clearExtraMeasuresOnGeometryChange();
+      pushHistory();
+      const firstV = Array.from(origVerts)[0];
+      const effDx = firstV !== undefined ? nextPts[firstV].x - basePoints[firstV].x : dx;
+      const effDy = firstV !== undefined ? nextPts[firstV].y - basePoints[firstV].y : dy;
+      const baseMsg = kind === 'stretch' ? `↔ Растянуто на (${fmtLen(effDx)}; ${fmtLen(effDy)})` : `✥ Перемещено на (${fmtLen(effDx)}; ${fmtLen(effDy)})`;
+      showToast(cleared ? `${baseMsg} · доп. замеры сброшены` : baseMsg);
+    }
   }
   state.transformOp = null;
   recalcAndRender();

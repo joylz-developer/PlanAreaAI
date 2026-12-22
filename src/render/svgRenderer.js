@@ -6,7 +6,7 @@ import { syncFictCardSelection } from './sidebar.js';
 import { hideSectionTooltip, positionSectionTooltip, showSectionTooltip } from './tooltip.js';
 import { state } from '../state.js';
 import { openBasePopover, openWallPopover } from '../ui/popovers.js';
-import { updateLiveLengthBar, updateSelectionBars } from '../ui/sync.js';
+import { computeConstrainedTransformPoints, updateLiveLengthBar, updateSelectionBars } from '../ui/sync.js';
 import { fmtAngle, fmtLen, getLocalScreen, getSvgSize, screenToWorld, worldToScreen } from '../utils/format.js';
 import { getEffectiveEdgeLength, isAngleLocked, isEdgeFictActive, isEdgeLocked, toggleAngleLock } from '../utils/locks.js';
 import { edgePairKey, vertexLabel } from '../utils/math.js';
@@ -320,10 +320,10 @@ export function renderWallsAndDraft() {
     });
   }
 
-  // Предпросмотр AutoCAD Stretch / Move
+  // Предпросмотр AutoCAD Stretch / Move (с учётом закреплённых углов 🔒)
   if (state.transformOp) {
     const { basePoints, origVerts, dx, dy, kind } = state.transformOp;
-    const previewPts = basePoints.map((p, i) => origVerts.has(i) ? { x: p.x + dx, y: p.y + dy } : p);
+    const previewPts = computeConstrainedTransformPoints(basePoints, origVerts, dx, dy);
     state.edges.forEach(([u, v]) => {
       if (origVerts.has(u) || origVerts.has(v)) {
         const a = worldToScreen(previewPts[u].x, previewPts[u].y);
@@ -698,13 +698,82 @@ export function renderInternalMeasures() {
   });
 }
 
-// Внутренние дуги и подписи углов (СТРОГО внутри контура для CCW-полигонов!)
+// Внутренние дуги и подписи углов (для замкнутых контуров и незавершённых фигур!)
 export function renderAngles() {
   el.layerAngles.innerHTML = '';
   if (!state.showAngles) return;
   const dark = state.theme === 'dark';
   const disablePtr = state.mode === 'trim' || state.mode === 'draw' || state.mode === 'points' || state.mode === 'measure';
+  const drawnVerts = new Set();
 
+  const drawAngleArcAndBadge = (curr, prev, next, vIdx, deg, aNext, sweepDeg) => {
+    const sc = worldToScreen(curr.x, curr.y);
+    const isLocked = vIdx >= 0 && isAngleLocked(vIdx);
+    const isRight = Math.abs(deg - 90) < 0.8;
+    const arcColor = dark ? '#fbbf24' : '#d97706';
+
+    if (isRight) {
+      const pA = worldToScreen(prev.x, prev.y);
+      const pB = worldToScreen(next.x, next.y);
+      const l1 = Math.hypot(pA.x - sc.x, pA.y - sc.y) || 1;
+      const l2 = Math.hypot(pB.x - sc.x, pB.y - sc.y) || 1;
+      const sz = 11;
+      const u1x = ((pA.x - sc.x) / l1) * sz, u1y = ((pA.y - sc.y) / l1) * sz;
+      const u2x = ((pB.x - sc.x) / l2) * sz, u2y = ((pB.y - sc.y) / l2) * sz;
+      el.layerAngles.appendChild(svgEl('path', {
+        d: `M${sc.x + u1x},${sc.y + u1y} L${sc.x + u1x + u2x},${sc.y + u1y + u2y} L${sc.x + u2x},${sc.y + u2y}`,
+        fill: 'none', stroke: arcColor, 'stroke-width': isLocked ? 2.4 : 1.7,
+        style: 'pointer-events:none;',
+      }));
+    } else {
+      const r = 18;
+      const aPrev = aNext + (sweepDeg * Math.PI) / 180;
+      const sx1 = sc.x + r * Math.cos(aNext), sy1 = sc.y - r * Math.sin(aNext);
+      const sx2 = sc.x + r * Math.cos(aPrev), sy2 = sc.y - r * Math.sin(aPrev);
+      const largeArc = sweepDeg > 180 ? 1 : 0;
+      // Из-за перевёрнутой оси Y на экране увеличение math-угла = CCW = sweep-flag 0!
+      el.layerAngles.appendChild(svgEl('path', {
+        d: `M${sx1.toFixed(1)},${sy1.toFixed(1)} A${r},${r} 0 ${largeArc},0 ${sx2.toFixed(1)},${sy2.toFixed(1)}`,
+        fill: 'none', stroke: arcColor, 'stroke-width': isLocked ? 2.4 : 1.6,
+        style: 'pointer-events:none;',
+      }));
+    }
+
+    // Подпись строго на биссектрисе угла
+    const aMid = aNext + (sweepDeg * Math.PI) / 360;
+    const lr = isRight ? 28 : 31;
+    const lx = sc.x + lr * Math.cos(aMid);
+    const ly = sc.y - lr * Math.sin(aMid);
+    const angStr = `${isLocked ? '🔒' : ''}${fmtAngle(deg)}°`;
+
+    const g = svgEl('g', {
+      class: 'angle-badge-group',
+      style: disablePtr ? 'pointer-events:none;' : '',
+    });
+    const approxW = Math.max(24, angStr.length * 6.4 + 8);
+    g.appendChild(svgEl('rect', {
+      x: lx - approxW / 2, y: ly - 8, width: approxW, height: 16, rx: 5,
+      fill: isLocked ? (dark ? 'rgba(120,53,15,0.92)' : 'rgba(254,243,199,0.95)') : 'transparent',
+      stroke: isLocked ? arcColor : 'transparent', 'stroke-width': 1,
+      class: 'angle-badge-pill',
+    }));
+    g.appendChild(svgEl('text', {
+      x: lx, y: ly + 3.5, 'text-anchor': 'middle',
+      fill: dark ? '#fcd34d' : '#b45309', 'font-size': 10.5, 'font-weight': '700',
+      'font-family': 'JetBrains Mono, ui-monospace, monospace',
+      class: isLocked ? '' : 'svg-text-halo',
+    }, angStr));
+    if (!disablePtr && vIdx >= 0) {
+      g.addEventListener('pointerdown', (e) => e.stopPropagation());
+      g.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toggleAngleLock(vIdx);
+      });
+    }
+    el.layerAngles.appendChild(g);
+  };
+
+  // 1) Углы замкнутых контуров (строго внутри CCW-полигона)
   state.computed.loops.forEach(loop => {
     const pts = loop.pts;
     const n = pts.length;
@@ -714,77 +783,59 @@ export function renderAngles() {
       const next = pts[(i + 1) % n];
       const vIdx = curr.vIdx;
       const deg = loop.angles[i];
-      const sc = worldToScreen(curr.x, curr.y);
 
-      // В CCW math-координатах: поворот CCW от aNext к aPrev идёт СТРОГО ВНУТРИ многоугольника!
       const aPrev = Math.atan2(prev.y - curr.y, prev.x - curr.x);
       const aNext = Math.atan2(next.y - curr.y, next.x - curr.x);
       let sweepDeg = ((aPrev - aNext) * 180) / Math.PI;
       while (sweepDeg < 0) sweepDeg += 360;
       while (sweepDeg >= 360) sweepDeg -= 360;
 
-      const isLocked = vIdx >= 0 && isAngleLocked(vIdx);
-      const isRight = Math.abs(deg - 90) < 0.8;
-      const arcColor = isLocked ? (dark ? '#fbbf24' : '#d97706') : (dark ? '#fbbf24' : '#d97706');
-
-      if (isRight) {
-        const pA = worldToScreen(prev.x, prev.y);
-        const pB = worldToScreen(next.x, next.y);
-        const l1 = Math.hypot(pA.x - sc.x, pA.y - sc.y) || 1;
-        const l2 = Math.hypot(pB.x - sc.x, pB.y - sc.y) || 1;
-        const sz = 11;
-        const u1x = ((pA.x - sc.x) / l1) * sz, u1y = ((pA.y - sc.y) / l1) * sz;
-        const u2x = ((pB.x - sc.x) / l2) * sz, u2y = ((pB.y - sc.y) / l2) * sz;
-        el.layerAngles.appendChild(svgEl('path', {
-          d: `M${sc.x + u1x},${sc.y + u1y} L${sc.x + u1x + u2x},${sc.y + u1y + u2y} L${sc.x + u2x},${sc.y + u2y}`,
-          fill: 'none', stroke: arcColor, 'stroke-width': isLocked ? 2.4 : 1.7,
-          style: 'pointer-events:none;',
-        }));
-      } else {
-        const r = 18;
-        const sx1 = sc.x + r * Math.cos(aNext), sy1 = sc.y - r * Math.sin(aNext);
-        const sx2 = sc.x + r * Math.cos(aPrev), sy2 = sc.y - r * Math.sin(aPrev);
-        const largeArc = sweepDeg > 180 ? 1 : 0;
-        // Из-за перевёрнутой оси Y на экране увеличение math-угла = CCW = sweep-flag 0!
-        el.layerAngles.appendChild(svgEl('path', {
-          d: `M${sx1.toFixed(1)},${sy1.toFixed(1)} A${r},${r} 0 ${largeArc},0 ${sx2.toFixed(1)},${sy2.toFixed(1)}`,
-          fill: 'none', stroke: arcColor, 'stroke-width': isLocked ? 2.4 : 1.6,
-          style: 'pointer-events:none;',
-        }));
-      }
-
-      // Подпись строго на внутренней биссектрисе угла
-      const aMid = aNext + (sweepDeg * Math.PI) / 360;
-      const lr = isRight ? 28 : 31;
-      const lx = sc.x + lr * Math.cos(aMid);
-      const ly = sc.y - lr * Math.sin(aMid);
-      const angStr = `${isLocked ? '🔒' : ''}${fmtAngle(deg)}°`;
-
-      const g = svgEl('g', {
-        class: 'angle-badge-group',
-        style: disablePtr ? 'pointer-events:none;' : '',
-      });
-      const approxW = Math.max(24, angStr.length * 6.4 + 8);
-      g.appendChild(svgEl('rect', {
-        x: lx - approxW / 2, y: ly - 8, width: approxW, height: 16, rx: 5,
-        fill: isLocked ? (dark ? 'rgba(120,53,15,0.92)' : 'rgba(254,243,199,0.95)') : 'transparent',
-        stroke: isLocked ? arcColor : 'transparent', 'stroke-width': 1,
-        class: 'angle-badge-pill',
-      }));
-      g.appendChild(svgEl('text', {
-        x: lx, y: ly + 3.5, 'text-anchor': 'middle',
-        fill: dark ? '#fcd34d' : '#b45309', 'font-size': 10.5, 'font-weight': '700',
-        'font-family': 'JetBrains Mono, ui-monospace, monospace',
-        class: isLocked ? '' : 'svg-text-halo',
-      }, angStr));
-      if (!disablePtr && vIdx >= 0) {
-        g.addEventListener('click', (e) => {
-          e.stopPropagation();
-          toggleAngleLock(vIdx);
-        });
-      }
-      el.layerAngles.appendChild(g);
+      if (vIdx >= 0) drawnVerts.add(vIdx);
+      drawAngleArcAndBadge(curr, prev, next, vIdx, deg, aNext, sweepDeg);
     }
+  });
+
+  // 2) Углы незавершённых / разомкнутых фигур (вершины с ровно двумя стенами вне замкнутых контуров)
+  const adj = new Map();
+  state.edges.forEach(([u, v]) => {
+    if (!state.points[u] || !state.points[v]) return;
+    if (!adj.has(u)) adj.set(u, []);
+    if (!adj.has(v)) adj.set(v, []);
+    adj.get(u).push(v);
+    adj.get(v).push(u);
+  });
+
+  state.points.forEach((curr, vIdx) => {
+    if (drawnVerts.has(vIdx)) return;
+    const nbrs = adj.get(vIdx);
+    if (!nbrs || nbrs.length !== 2) return;
+    const p1 = state.points[nbrs[0]];
+    const p2 = state.points[nbrs[1]];
+    if (!p1 || !p2) return;
+    const l1 = Math.hypot(p1.x - curr.x, p1.y - curr.y);
+    const l2 = Math.hypot(p2.x - curr.x, p2.y - curr.y);
+    if (l1 < 1e-6 || l2 < 1e-6) return;
+
+    const a1 = Math.atan2(p1.y - curr.y, p1.x - curr.x);
+    const a2 = Math.atan2(p2.y - curr.y, p2.x - curr.x);
+    let ccw12 = ((a2 - a1) * 180) / Math.PI;
+    while (ccw12 < 0) ccw12 += 360;
+    while (ccw12 >= 360) ccw12 -= 360;
+
+    // Выбираем меньший угол (≤ 180°) для наглядной дуги на незавершённой фигуре
+    let aStart, sweepDeg, prev, next;
+    if (ccw12 <= 180) {
+      aStart = a1;
+      sweepDeg = ccw12;
+      next = p1;
+      prev = p2;
+    } else {
+      aStart = a2;
+      sweepDeg = 360 - ccw12;
+      next = p2;
+      prev = p1;
+    }
+    drawAngleArcAndBadge(curr, prev, next, vIdx, sweepDeg, aStart, sweepDeg);
   });
 }
 
