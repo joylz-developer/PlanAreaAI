@@ -590,8 +590,266 @@ export const GEO = {
     });
     return finalOut;
   },
+  // Вертикальная нарезка (симметрична sliceByY)
+  sliceByX(polyWithIdx) {
+    const swapped = polyWithIdx.map(p => ({ ...p, x: p.y, y: p.x })).reverse();
+    const res = GEO.sliceByY(swapped);
+    return res.map(sec => ({
+      ...sec,
+      pts: sec.pts.map(p => ({ ...p, x: p.y, y: p.x })).reverse(),
+    }));
+  },
+  // Проверка, что отрезок (a,b) не пересекает другие рёбра полигона
+  chordClearInPoly(a, b, pts, ignoreIdxSet) {
+    const n = pts.length;
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      if (ignoreIdxSet && (ignoreIdxSet.has(i) || ignoreIdxSet.has(j))) continue;
+      if (GEO.dist(a, pts[i]) < 1e-4 || GEO.dist(a, pts[j]) < 1e-4) continue;
+      if (GEO.dist(b, pts[i]) < 1e-4 || GEO.dist(b, pts[j]) < 1e-4) continue;
+      const hit = GEO.segmentsIntersect(a, b, pts[i], pts[j], true);
+      if (hit) return false;
+    }
+    return true;
+  },
+  // Отрезает прямоугольные выступы/карманы (например G–J–I–H на стене A–B) как отдельные прямоугольники
+  // без создания лишних линий разбиения через всю комнату.
+  peelRectangularProtrusions(origPts, mbLookup = {}) {
+    const peeled = [];
+    let pts = origPts.slice();
+    const hasManualVertex = (vIdx) => {
+      if (!mbLookup || vIdx < 0) return false;
+      for (const k of Object.keys(mbLookup)) {
+        const m = /^pair_(\d+)_(\d+)$/.exec(k);
+        if (!m) continue;
+        if ((Number(m[1]) === vIdx || Number(m[2]) === vIdx) && Number.isFinite(mbLookup[k]) && mbLookup[k] > 0.001) return true;
+      }
+      return false;
+    };
+    const angAt = (prev, cur, next) => {
+      const x1 = prev.x - cur.x, y1 = prev.y - cur.y, x2 = next.x - cur.x, y2 = next.y - cur.y;
+      const l1 = Math.hypot(x1, y1), l2 = Math.hypot(x2, y2);
+      if (l1 < 1e-6 || l2 < 1e-6) return 0;
+      return (Math.acos(Math.max(-1, Math.min(1, (x1 * x2 + y1 * y2) / (l1 * l2)))) * 180) / Math.PI;
+    };
+    let guard = 0;
+    while (pts.length >= 6 && guard++ < 12) {
+      let found = false;
+      const n = pts.length;
+      const origArea = Math.abs(GEO.signedArea(pts));
+      for (let i = 0; i < n; i++) {
+        const pPrev = pts[(i - 1 + n) % n];
+        const p0 = pts[i];
+        const p1 = pts[(i + 1) % n];
+        const p2 = pts[(i + 2) % n];
+        const p3 = pts[(i + 3) % n];
+        const pNext = pts[(i + 4) % n];
+        if (hasManualVertex(p1.vIdx) || hasManualVertex(p2.vIdx)) continue;
+
+        // p1 и p2 должны быть выпуклыми углами ~90°
+        if (GEO.cross(p0, p1, p2) <= 1e-5 || GEO.cross(p1, p2, p3) <= 1e-5) continue;
+        if (Math.abs(angAt(p0, p1, p2) - 90) > 1.8 || Math.abs(angAt(p1, p2, p3) - 90) > 1.8) continue;
+        // p0 и p3 должны быть входящими (рефлексными) углами (выступ наружу от стены)
+        if (GEO.cross(pPrev, p0, p1) >= -1e-5 || GEO.cross(p2, p3, pNext) >= -1e-5) continue;
+
+        const d01 = GEO.dist(p0, p1), d23 = GEO.dist(p2, p3), d12 = GEO.dist(p1, p2);
+        if (d01 < 0.01 || d23 < 0.01 || d12 < 0.01) continue;
+        if (Math.abs(d01 - d23) > 0.015) continue;
+
+        const mid = { x: 0.5 * (p0.x + p3.x), y: 0.5 * (p0.y + p3.y) };
+        if (!GEO.pointInPolygon(mid, pts)) continue;
+        const ign = new Set([i, (i + 1) % n, (i + 2) % n, (i + 3) % n]);
+        if (!GEO.chordClearInPoly(p0, p3, pts, ign)) continue;
+
+        const rectPts = [p0, p1, p2, p3];
+        const rectArea = Math.abs(GEO.signedArea(rectPts));
+        const rem = [];
+        for (let k = 0; k < n; k++) {
+          if (k === (i + 1) % n || k === (i + 2) % n) continue;
+          rem.push(pts[k]);
+        }
+        const remArea = Math.abs(GEO.signedArea(rem));
+        if (rem.length < 3 || Math.abs((remArea + rectArea) - origArea) > 0.015) continue;
+
+        peeled.push({
+          type: 'rect',
+          name: Math.abs(d01 - d12) < 0.005 ? 'Квадрат' : 'Прямоугольник',
+          pts: rectPts,
+          area: rectArea,
+        });
+        pts = GEO.stripCollinear(rem, mbLookup);
+        found = true;
+        break;
+      }
+      if (!found) break;
+    }
+    return { peeled, rem: pts };
+  },
+  // Делит многоугольник продлением ребра от рефлексной вершины (>180°) до ближайшей противоположной стены
+  reflexExtensionSplits(pts) {
+    const n = pts.length;
+    const splits = [];
+    if (n < 5) return splits;
+    const tryRay = (rIdx, dirX, dirY) => {
+      const origin = pts[rIdx];
+      let bestT = Infinity;
+      let bestHit = null;
+      for (let i = 0; i < n; i++) {
+        const j = (i + 1) % n;
+        if (i === rIdx || j === rIdx) continue;
+        const a = pts[i], b = pts[j];
+        const ex = b.x - a.x, ey = b.y - a.y;
+        const det = dirX * ey - dirY * ex;
+        if (Math.abs(det) < 1e-6) continue;
+        const rx = a.x - origin.x, ry = a.y - origin.y;
+        const tRay = (rx * ey - ry * ex) / det;
+        const tEdge = (rx * dirY - ry * dirX) / det;
+        if (tRay <= 0.01 || tEdge < -0.005 || tEdge > 1.005) continue;
+        if (tRay >= bestT) continue;
+        const hx = origin.x + dirX * tRay;
+        const hy = origin.y + dirY * tRay;
+        let hitPt;
+        let hitVertexIdx = -1;
+        if (tEdge <= 0.01 || GEO.dist({ x: hx, y: hy }, a) < 0.015) {
+          hitPt = { x: a.x, y: a.y, vIdx: a.vIdx };
+          hitVertexIdx = i;
+        } else if (tEdge >= 0.99 || GEO.dist({ x: hx, y: hy }, b) < 0.015) {
+          hitPt = { x: b.x, y: b.y, vIdx: b.vIdx };
+          hitVertexIdx = j;
+        } else {
+          const u = a.vIdx, v = b.vIdx;
+          const parentEdge = (u >= 0 && v >= 0 && u !== v)
+            ? { u: Math.min(u, v), v: Math.max(u, v), t: Math.max(0, Math.min(1, u < v ? tEdge : 1 - tEdge)), refVIdx: rIdx >= 0 && origin.vIdx >= 0 ? origin.vIdx : -1 }
+            : null;
+          hitPt = { x: hx, y: hy, vIdx: -1, parentEdge };
+        }
+        bestT = tRay;
+        bestHit = { hitPt, edgeIdx: i, hitVertexIdx };
+      }
+      if (!bestHit) return null;
+      const mid = { x: 0.5 * (origin.x + bestHit.hitPt.x), y: 0.5 * (origin.y + bestHit.hitPt.y) };
+      if (!GEO.pointInPolygon(mid, pts)) return null;
+
+      // Собираем два под-контура CCW
+      const poly1 = [];
+      const poly2 = [];
+      if (bestHit.hitVertexIdx >= 0) {
+        const hv = bestHit.hitVertexIdx;
+        if (hv === (rIdx + 1) % n || hv === (rIdx - 1 + n) % n) return null;
+        let k = rIdx;
+        while (true) {
+          poly1.push(pts[k]);
+          if (k === hv) break;
+          k = (k + 1) % n;
+        }
+        k = hv;
+        while (true) {
+          poly2.push(pts[k]);
+          if (k === rIdx) break;
+          k = (k + 1) % n;
+        }
+      } else {
+        const ei = bestHit.edgeIdx;
+        const hp = bestHit.hitPt;
+        poly1.push(origin);
+        let k = (rIdx + 1) % n;
+        while (true) {
+          poly1.push(pts[k]);
+          if (k === ei) break;
+          k = (k + 1) % n;
+        }
+        poly1.push(hp);
+
+        poly2.push(hp);
+        k = (ei + 1) % n;
+        while (true) {
+          poly2.push(pts[k]);
+          if (k === rIdx) break;
+          k = (k + 1) % n;
+        }
+      }
+      if (poly1.length < 3 || poly2.length < 3) return null;
+      const a1 = GEO.signedArea(poly1), a2 = GEO.signedArea(poly2);
+      const aOrig = GEO.signedArea(pts);
+      if (a1 < 0.002 || a2 < 0.002 || Math.abs((a1 + a2) - aOrig) > 0.015) return null;
+      return [poly1, poly2];
+    };
+
+    for (let r = 0; r < n; r++) {
+      const prev = pts[(r - 1 + n) % n];
+      const cur = pts[r];
+      const next = pts[(r + 1) % n];
+      if (GEO.cross(prev, cur, next) >= -1e-5) continue;
+      // Продление входящего ребра prev -> cur вперёд
+      const l1 = GEO.dist(prev, cur);
+      if (l1 > 1e-4) {
+        const sp = tryRay(r, (cur.x - prev.x) / l1, (cur.y - prev.y) / l1);
+        if (sp) splits.push(sp);
+      }
+      // Продление исходящего ребра next -> cur вперёд
+      const l2 = GEO.dist(next, cur);
+      if (l2 > 1e-4) {
+        const sp = tryRay(r, (cur.x - next.x) / l2, (cur.y - next.y) / l2);
+        if (sp) splits.push(sp);
+      }
+    }
+    return splits;
+  },
+  // Оценка простоты разбиения (меньше — лучше: меньше фигур, меньше доп. точек T₁ и замеров)
+  scoreDecomposition(secs) {
+    if (!secs || secs.length === 0) return Infinity;
+    const angAt = (v, q1, q2) => {
+      const x1 = q1.x - v.x, y1 = q1.y - v.y, x2 = q2.x - v.x, y2 = q2.y - v.y;
+      const l1 = Math.hypot(x1, y1), l2 = Math.hypot(x2, y2);
+      if (l1 < 1e-6 || l2 < 1e-6) return 0;
+      return (Math.acos(Math.max(-1, Math.min(1, (x1 * x2 + y1 * y2) / (l1 * l2)))) * 180) / Math.PI;
+    };
+    let score = 0;
+    const virtKeys = new Set();
+    const internalSegs = new Set();
+    const subWalls = new Map();
+    for (const s of secs) {
+      score += 10;
+      if (s.type === 'rect') score += 0;
+      else if (s.type === 'parallelogram') score += 2;
+      else if (s.type === 'trapezoid' && s.pts && s.pts.length === 4) {
+        const [bl, br, tr, tl] = s.pts;
+        const bLen = GEO.dist(bl, br) || 1;
+        const ux = (br.x - bl.x) / bLen, uy = (br.y - bl.y) / bLen;
+        const x1 = Math.abs((tl.x - bl.x) * ux + (tl.y - bl.y) * uy);
+        const x2 = Math.abs((br.x - tr.x) * ux + (br.y - tr.y) * uy);
+        score += (x1 < 0.015 || x2 < 0.015) ? 2 : 4;
+      } else if (s.type === 'triangle' && s.pts && s.pts.length === 3) {
+        const [a, b, c] = s.pts;
+        const right = Math.abs(angAt(a, c, b) - 90) < 1.2 || Math.abs(angAt(b, a, c) - 90) < 1.2 || Math.abs(angAt(c, b, a) - 90) < 1.2;
+        score += right ? 1 : 4;
+      } else {
+        score += 5;
+      }
+      const p = s.pts || [];
+      for (let i = 0; i < p.length; i++) {
+        const pt = p[i];
+        const nx = p[(i + 1) % p.length];
+        if (pt.vIdx < 0) virtKeys.add(`${Math.round(pt.x * 200)}_${Math.round(pt.y * 200)}`);
+        if (pt.vIdx < 0 || nx.vIdx < 0) {
+          if (pt.parentEdge && nx.parentEdge && edgePairKey(pt.parentEdge.u, pt.parentEdge.v) === edgePairKey(nx.parentEdge.u, nx.parentEdge.v)) {
+            const pk = edgePairKey(pt.parentEdge.u, pt.parentEdge.v);
+            subWalls.set(pk, (subWalls.get(pk) || 0) + 1);
+          } else {
+            const k1 = `${Math.round(pt.x * 200)}_${Math.round(pt.y * 200)}`;
+            const k2 = `${Math.round(nx.x * 200)}_${Math.round(nx.y * 200)}`;
+            internalSegs.add(k1 < k2 ? `${k1}|${k2}` : `${k2}|${k1}`);
+          }
+        }
+      }
+    }
+    score += virtKeys.size * 5;
+    score += internalSegs.size * 2;
+    subWalls.forEach(cnt => { if (cnt > 1) score += (cnt - 1) * 2; });
+    return score;
+  },
   // Подбирает оптимальное разбиение для фигуры
-  decompose(pts, mode, mbLookup = {}) {
+  decompose(pts, mode, mbLookup = {}, depth = 0) {
     if (mode === 'triangles') return GEO.triangulate(pts, mbLookup);
     if (mode === 'trapezoids') return GEO.gaussStrips(pts);
     // Режим «Авто (Фигуры)»
@@ -622,25 +880,70 @@ export const GEO = {
       if (hasUserDiag(pts)) {
         return GEO.triangulate(pts, mbLookup);
       }
-      // Проверяем трапецию (одна пара противоположных сторон горизонтальна или параллельна)
-      const horiz0 = Math.abs(pts[0].y - pts[1].y) < 0.005 && Math.abs(pts[2].y - pts[3].y) < 0.005;
-      const horiz1 = Math.abs(pts[1].y - pts[2].y) < 0.005 && Math.abs(pts[3].y - pts[0].y) < 0.005;
-      if (horiz0 || horiz1) {
-        const bPts = horiz0 ? pts : [pts[1], pts[2], pts[3], pts[0]];
-        const botDx = Math.abs(bPts[1].x - bPts[0].x);
-        const topDx = Math.abs(bPts[2].x - bPts[3].x);
-        const slantX = Math.abs(bPts[3].x - bPts[0].x);
+      // Проверяем параллельность любой пары противоположных сторон (горизонтальной, вертикальной или наклонной!)
+      const areParallel = (a, b, c, d) => {
+        const l1 = GEO.dist(a, b), l2 = GEO.dist(c, d);
+        if (l1 < 1e-4 || l2 < 1e-4) return false;
+        const det = Math.abs(((b.x - a.x) * (d.y - c.y) - (b.y - a.y) * (d.x - c.x)) / (l1 * l2));
+        return det < 0.025; // ≈ 1.4°
+      };
+      const par0 = areParallel(pts[0], pts[1], pts[2], pts[3]);
+      const par1 = areParallel(pts[1], pts[2], pts[3], pts[0]);
+      if (par0 || par1) {
+        const bPts = par0 ? pts.slice() : [pts[1], pts[2], pts[3], pts[0]];
+        const len0 = GEO.dist(bPts[0], bPts[1]);
+        const len2 = GEO.dist(bPts[2], bPts[3]);
         const area4 = Math.abs(GEO.signedArea(bPts));
-        if (Math.abs(botDx - topDx) < 0.005 && slantX > 0.005) {
-          return [{ type: 'parallelogram', name: 'Параллелограмм', pts: bPts.slice(), area: area4 }];
+        if (Math.abs(len0 - len2) < 0.008) {
+          return [{ type: 'parallelogram', name: 'Параллелограмм', pts: bPts, area: area4 }];
         }
-        return [{ type: 'trapezoid', name: 'Трапеция', pts: bPts.slice(), area: area4 }];
+        return [{ type: 'trapezoid', name: 'Трапеция', pts: bPts, area: area4 }];
       }
       // Иначе умная триангуляция с приоритетом прямого угла!
       return GEO.triangulate(pts, mbLookup);
     }
-    const sliced = GEO.sliceByY(pts);
-    if (sliced.length > 0) return GEO.optimizeAutoSections(sliced, mbLookup);
+
+    // Шаг 1: Сначала отделяем прямоугольные выступы/ниши на стенах (например, G–J–I–H = 1493×275 мм)
+    if (depth === 0) {
+      const { peeled, rem } = GEO.peelRectangularProtrusions(pts, mbLookup);
+      if (peeled.length > 0 && rem.length >= 3) {
+        return [...peeled, ...GEO.decompose(rem, mode, mbLookup, depth + 1)];
+      }
+    }
+
+    const origArea = Math.abs(GEO.signedArea(pts));
+    const candidates = [];
+    const addCandidate = (secs) => {
+      if (!secs || secs.length === 0) return;
+      const sumA = secs.reduce((s, x) => s + Math.abs(x.area || 0), 0);
+      if (Math.abs(sumA - origArea) > 0.02) return;
+      candidates.push({ secs, score: GEO.scoreDecomposition(secs) });
+    };
+
+    // Кандидат 1: горизонтальная нарезка (sliceByY)
+    const slicedY = GEO.sliceByY(pts);
+    if (slicedY.length > 0) addCandidate(GEO.optimizeAutoSections(slicedY, mbLookup));
+
+    // Кандидат 2: вертикальная нарезка (sliceByX)
+    const slicedX = GEO.sliceByX(pts);
+    if (slicedX.length > 0) addCandidate(GEO.optimizeAutoSections(slicedX, mbLookup));
+
+    // Кандидат 3: продление рёбер от рефлексных углов (>180°), например BC → EF
+    if (depth < 2) {
+      const extSplits = GEO.reflexExtensionSplits(pts);
+      for (const [sub1, sub2] of extSplits) {
+        const c1 = GEO.stripCollinear(sub1, mbLookup);
+        const c2 = GEO.stripCollinear(sub2, mbLookup);
+        const d1 = GEO.decompose(c1, mode, mbLookup, depth + 1);
+        const d2 = GEO.decompose(c2, mode, mbLookup, depth + 1);
+        addCandidate([...d1, ...d2]);
+      }
+    }
+
+    if (candidates.length > 0) {
+      candidates.sort((a, b) => a.score - b.score);
+      return candidates[0].secs;
+    }
     return GEO.triangulate(pts, mbLookup);
   },
   // Убирает коллинеарные точки (180° на прямой стене) только для расчёта разбиения,
@@ -922,6 +1225,130 @@ export const GEO = {
         }
       };
       propagateWall();
+    });
+
+    // 1.5) Противоположные стороны прямоугольника равны (например, вырез G–J–I–H: GH = JI)
+    secs.forEach(sec => {
+      if (sec.type !== 'rect' || !sec.pts || sec.pts.length !== 4) return;
+      const pts = sec.pts;
+      for (let i = 0; i < 4; i++) {
+        const a = pts[i], b = pts[(i + 1) % 4];
+        const c = pts[(i + 2) % 4], d = pts[(i + 3) % 4];
+        const kThis = makeSegKey(findOrCreateVirt(a), findOrCreateVirt(b));
+        const si = segMap.get(kThis);
+        if (!si || si.hasManual || !si.needsMeasure) continue;
+        const oppMatch = GEO.matchSegment(c, d, polyCtx);
+        if (oppMatch.kind === 'wall' || oppMatch.kind === 'diff') {
+          si.derivedLen = oppMatch.len;
+          si.effectiveLen = oppMatch.len;
+          si.method = 'wallComplement';
+          si.needsMeasure = false;
+          si.formulaSym = oppMatch.name;
+          si.formulaSub = `${GEO.fmtDisp(oppMatch.len, 3)} м (противоположная сторона прямоугольника)`;
+          continue;
+        }
+        const kOpp = makeSegKey(findOrCreateVirt(c), findOrCreateVirt(d));
+        const oppSi = segMap.get(kOpp);
+        if (oppSi && (oppSi.hasManual || !oppSi.needsMeasure)) {
+          si.derivedLen = oppSi.effectiveLen;
+          si.effectiveLen = oppSi.effectiveLen;
+          si.method = 'wallComplement';
+          si.needsMeasure = false;
+          si.formulaSym = oppSi.baseName;
+          si.formulaSub = `${GEO.fmtDisp(oppSi.effectiveLen, 3)} м (противоположная сторона прямоугольника)`;
+        }
+      }
+    });
+
+    // 1.6) Суммирование коллинеарных известных отрезков (например, AB = AG + GH + HB после отделения выступа G–J–I–H)
+    // и связывание коллинеарных лучей (например, BT₁ = BC + CT₁)
+    const getKnownPieces = () => {
+      const pieces = [];
+      polyCtx.walls.forEach(w => pieces.push({ p1: w.p0, p2: w.p1, len: w.len, name: w.label, key: w.key, exact: true }));
+      segMap.forEach(s => {
+        if (s.hasManual || !s.needsMeasure) {
+          pieces.push({ p1: s.p1, p2: s.p2, len: s.effectiveLen, name: s.baseName, key: s.key, exact: true });
+        }
+      });
+      secs.forEach(sec => {
+        if (sec.type !== 'rect' || !sec.pts || sec.pts.length !== 4) return;
+        for (let i = 0; i < 4; i++) {
+          const a = sec.pts[i], b = sec.pts[(i + 1) % 4];
+          const mt = GEO.matchSegment(a, b, polyCtx);
+          if (mt.kind === 'diff') {
+            pieces.push({ p1: a, p2: b, len: mt.len, name: mt.name, key: `rect_${i}_${mt.name}`, exact: true });
+          }
+        }
+      });
+      return pieces;
+    };
+    const solveCollinearPartition = (targetSi, includePending = false) => {
+      const len = targetSi.geomLen;
+      if (len < 0.01) return null;
+      const dx = (targetSi.p2.x - targetSi.p1.x) / len;
+      const dy = (targetSi.p2.y - targetSi.p1.y) / len;
+      const cands = [];
+      const pushCand = (p1, p2, segLen, name, key, pending, deps) => {
+        if (key === targetSi.key) return;
+        if (!GEO.sameLine(targetSi.p1, targetSi.p2, p1, p2, 0.008)) return;
+        const t1 = (p1.x - targetSi.p1.x) * dx + (p1.y - targetSi.p1.y) * dy;
+        const t2 = (p2.x - targetSi.p1.x) * dx + (p2.y - targetSi.p1.y) * dy;
+        const lo = Math.min(t1, t2), hi = Math.max(t1, t2);
+        if (hi - lo < 0.005 || lo < -0.012 || hi > len + 0.012) return;
+        if (hi - lo >= len - 0.005) return; // не сам же отрезок
+        cands.push({ lo, hi, len: segLen, name, key, pending, deps });
+      };
+      getKnownPieces().forEach(pc => pushCand(pc.p1, pc.p2, pc.len, pc.name, pc.key, false, []));
+      if (includePending) {
+        segMap.forEach(s => {
+          if (s.key === targetSi.key || !s.needsMeasure) return;
+          pushCand(s.p1, s.p2, s.effectiveLen, s.baseName, s.key, true, [s.baseName]);
+        });
+      }
+      cands.sort((a, b) => a.lo - b.lo || (b.hi - b.lo) - (a.hi - a.lo));
+      let cur = 0;
+      const chosen = [];
+      const seenLo = new Set();
+      while (cur < len - 0.01) {
+        const next = cands.find(c => !c.pending && Math.abs(c.lo - cur) <= 0.015 && c.hi > cur + 0.005 && !seenLo.has(c.name))
+          || (includePending ? cands.find(c => c.pending && Math.abs(c.lo - cur) <= 0.015 && c.hi > cur + 0.005 && !seenLo.has(c.name)) : null);
+        if (!next) return null;
+        chosen.push(next);
+        seenLo.add(next.name);
+        cur = next.hi;
+      }
+      return chosen.length >= 2 ? chosen : null;
+    };
+    for (let pass = 0; pass < 3; pass++) {
+      let changed = false;
+      segMap.forEach(si => {
+        if (si.hasManual || !si.needsMeasure || si.kind === 'subWall') return;
+        const parts = solveCollinearPartition(si, false);
+        if (!parts) return;
+        const val = parts.reduce((s, p) => s + p.len, 0);
+        si.derivedLen = val;
+        si.effectiveLen = val;
+        si.method = 'wallComplement';
+        si.needsMeasure = false;
+        si.formulaSym = parts.map(p => p.name).join(' + ');
+        si.formulaSub = `${parts.map(p => GEO.fmtDisp(p.len, 3)).join(' + ')} = ${GEO.fmtDisp(val, 3)} м`;
+        changed = true;
+      });
+      if (!changed) break;
+    }
+    // Связываем длинный отрезок луча (например, BT₁ = BC + CT₁) с более коротким ещё не измеренным куском CT₁
+    segMap.forEach(si => {
+      if (si.hasManual || !si.needsMeasure || si.kind === 'subWall') return;
+      const parts = solveCollinearPartition(si, true);
+      if (!parts) return;
+      const deps = Array.from(new Set(parts.flatMap(p => p.deps)));
+      if (deps.length === 1 && parts.some(p => !p.pending)) {
+        si.method = 'wallComplement';
+        si.needsMeasure = false;
+        si.pendingDeps = deps;
+        si.formulaSym = parts.map(p => p.name).join(' + ');
+        si.formulaSub = `${parts.map(p => p.pending ? p.name : GEO.fmtDisp(p.len, 3)).join(' + ')} ≈ ${GEO.fmtDisp(si.effectiveLen, 3)} м (после замера ${deps.join(', ')})`;
+      }
     });
 
     // 2) Расчёт внутренних диагоналей и линий разбиения по т. Пифагора / т. косинусов
@@ -1214,7 +1641,15 @@ export const GEO = {
       const a = effBotLen, b = eTop.len;
       const c1 = eLeft.len, c2 = eRight.len;
       const isIsosceles = Math.abs(c1 - c2) < 0.008;
-      const geomH = Math.abs(tl.y - bl.y);
+      const baseGeomLen = GEO.dist(bl, br) || 1;
+      const bux = (br.x - bl.x) / baseGeomLen, buy = (br.y - bl.y) / baseGeomLen;
+      const projL = (tl.x - bl.x) * bux + (tl.y - bl.y) * buy;
+      const projR = (br.x - tr.x) * bux + (br.y - tr.y) * buy;
+      const x1Geom = Math.abs(projL);
+      const x2Geom = Math.abs(projR);
+      const footL = { x: bl.x + bux * projL, y: bl.y + buy * projL };
+      const footR = { x: br.x - bux * projR, y: br.y - buy * projR };
+      const geomH = Math.abs(GEO.cross(bl, br, tl)) / baseGeomLen;
       let h = geomH;
       let hExprSym = '', hExprDisp = '', hExprCopy = '';
       let geomInvalid = false;
@@ -1243,8 +1678,8 @@ export const GEO = {
             copyExpr: built.copyExpr, steps, helpers, altFormula: '',
           };
         }
-        h = Math.sqrt(Math.max(0, c1 * c1 - Math.pow(tl.x - bl.x, 2)));
-        const dx = Math.abs(tl.x - bl.x);
+        const dx = x1Geom;
+        h = Math.sqrt(Math.max(0, c1 * c1 - dx * dx));
         const built = pickVerified((d) => ({
           sym: 'S = a · h',
           copyExpr: `${GEO.fmtSmart(a, d)} * sqrt(${GEO.fmtSmart(c1, d)}*${GEO.fmtSmart(c1, d)} - ${GEO.fmtSmart(dx, d)}*${GEO.fmtSmart(dx, d)})`,
@@ -1253,9 +1688,8 @@ export const GEO = {
         steps.push(`a = ${botName} = ${GEO.fmtDisp(a, built.usedDec)} м (${hasManualBase ? 'ручной замер' : describeSeg(eBot)})`);
         steps.push(`c = ${eLeft.name} = ${GEO.fmtDisp(c1, built.usedDec)} м (${describeSeg(eLeft)})`);
         steps.push(`x = ${GEO.fmtDisp(dx, built.usedDec)} м (смещение), h = √(c² − x²) = ${GEO.fmtDisp(h, built.usedDec)} м`);
-        const foot = { x: tl.x, y: bl.y };
-        helpers.push({ type: 'height', p1: tl, p2: foot, text: `h=${GEO.fmtDisp(h, 3)}` });
-        helpers.push({ type: 'rightAngle', at: foot, p1: tl, p2: br });
+        helpers.push({ type: 'height', p1: tl, p2: footL, text: `h=${GEO.fmtDisp(h, 3)}` });
+        helpers.push({ type: 'rightAngle', at: footL, p1: tl, p2: br });
         const finalEval = Math.abs(built.evalArea - a * h) > 0.0005 ? built.evalArea : a * h;
         return {
           ...sec, area: a * h, displayArea: a * h,
@@ -1299,8 +1733,6 @@ export const GEO = {
       // Для трапеции: x1 вычисляем БЕЗ sin/cos
       let x1 = 0, x2 = 0, xFormulaText = '';
       const diff = a - b;
-      const x1Geom = Math.abs(tl.x - bl.x);
-      const x2Geom = Math.abs(br.x - tr.x);
 
       if (Math.abs(x1Geom) < 0.006 && c1 > 0) {
         // Прямоугольная трапеция слева
@@ -1388,17 +1820,15 @@ export const GEO = {
       }
 
       // Вспомогательная графика: показываем только ту высоту и проекцию, которые участвуют в формуле!
-      const footL = { x: tl.x, y: bl.y };
-      const footR = { x: tr.x, y: br.y };
       if (hExprSym === 'h = c₁') {
         helpers.push({ type: 'rightAngle', at: bl, p1: tl, p2: br });
       } else if (hExprSym === 'h = c₂') {
         helpers.push({ type: 'rightAngle', at: br, p1: tr, p2: bl });
-      } else if (Math.abs(tl.x - bl.x) > 0.01) {
+      } else if (x1Geom > 0.01) {
         helpers.push({ type: 'height', p1: tl, p2: footL, text: `h=${GEO.fmtDisp(h, 3)}` });
         helpers.push({ type: 'rightAngle', at: footL, p1: tl, p2: br });
         helpers.push({ type: 'projLabel', p1: bl, p2: footL, text: `x₁=${GEO.fmtDisp(Math.abs(x1), 3)}` });
-      } else if (Math.abs(tr.x - br.x) > 0.01) {
+      } else if (x2Geom > 0.01) {
         helpers.push({ type: 'height', p1: tr, p2: footR, text: `h=${GEO.fmtDisp(h, 3)}` });
         helpers.push({ type: 'rightAngle', at: footR, p1: tr, p2: bl });
         helpers.push({ type: 'projLabel', p1: footR, p2: br, text: `x₂=${GEO.fmtDisp(Math.abs(x2), 3)}` });
